@@ -1,0 +1,886 @@
+'use strict';
+
+const $ = (id) => document.getElementById(id);
+const EPS = 0.01;
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const fmt = (v) => Math.round(v * 10) / 10;
+
+const PAPERS = [
+  ['A4', 210, 297], ['A3', 297, 420], ['A5', 148, 210], ['A6', 105, 148], ['Letter', 215.9, 279.4],
+  ['Fotopapir 10×15', 102, 152], ['Fotopapir 13×18', 127, 178], ['Fotopapir 20×30', 203, 305],
+  ['Egendefinert', 0, 0],
+];
+const SIZES = [
+  ['10×15 cm', 100, 150], ['9×13 cm', 90, 130], ['13×18 cm', 130, 180], ['15×20 cm', 150, 200],
+  ['20×30 cm', 200, 300], ['A6', 105, 148], ['A5', 148, 210], ['Kvadrat 5×5 cm', 50, 50],
+  ['Kvadrat 10×10 cm', 100, 100], ['Passbilde 35×45 mm', 35, 45], ['Egendefinert', 0, 0],
+];
+
+const state = {
+  sheet: { w: 210, h: 297, margin: 5, gap: 2, cutLines: false },
+  allowRotate: true,
+  defaultSize: { w: 100, h: 150 },
+  dpi: 300,
+  items: [],     // { id, src, x, y, w, h, page, rot, zoom, cx, cy }  (mm)
+  selected: null,
+  cropMode: false,
+  zoom: 2,       // px per mm
+};
+const images = new Map(); // src -> { img, url, name, w, h }
+let nextId = 1;
+let drag = null;
+
+/* ---------------- Settings ---------------- */
+
+function loadSettings() {
+  try {
+    const s = JSON.parse(localStorage.getItem('print-manager') || 'null');
+    if (!s) return;
+    Object.assign(state.sheet, s.sheet);
+    if (typeof s.allowRotate === 'boolean') state.allowRotate = s.allowRotate;
+    if (s.defaultSize) state.defaultSize = s.defaultSize;
+    if (s.dpi) state.dpi = s.dpi;
+  } catch { /* ignore */ }
+}
+function saveSettings() {
+  try {
+    localStorage.setItem('print-manager', JSON.stringify({
+      sheet: state.sheet, allowRotate: state.allowRotate, defaultSize: state.defaultSize, dpi: state.dpi,
+    }));
+  } catch { /* ignore */ }
+}
+
+/* ---------------- History ---------------- */
+
+const undoStack = [], redoStack = [];
+const snapshot = () => JSON.stringify({ items: state.items, sheet: state.sheet });
+function pushHistory() {
+  undoStack.push(snapshot());
+  if (undoStack.length > 100) undoStack.shift();
+  redoStack.length = 0;
+}
+function restore(s) {
+  const d = JSON.parse(s);
+  state.items = d.items;
+  state.sheet = d.sheet;
+  if (!sel()) { state.selected = null; state.cropMode = false; }
+  syncSheetInputs();
+  render();
+}
+function undo() { if (undoStack.length) { redoStack.push(snapshot()); restore(undoStack.pop()); } }
+function redo() { if (redoStack.length) { undoStack.push(snapshot()); restore(redoStack.pop()); } }
+
+/* ---------------- Geometry ---------------- */
+
+const sel = () => state.items.find((i) => i.id === state.selected);
+const printable = () => {
+  const { w, h, margin: m } = state.sheet;
+  return { x0: m, y0: m, x1: w - m, y1: h - m };
+};
+const usedPages = () => state.items.reduce((n, i) => Math.max(n, i.page + 1), 1);
+
+function collides(a, b, g) {
+  return a.x < b.x + b.w + g - EPS && b.x < a.x + a.w + g - EPS &&
+         a.y < b.y + b.h + g - EPS && b.y < a.y + a.h + g - EPS;
+}
+function inPrintable(it) {
+  const p = printable();
+  return it.x >= p.x0 - EPS && it.y >= p.y0 - EPS && it.x + it.w <= p.x1 + EPS && it.y + it.h <= p.y1 + EPS;
+}
+function hasProblem(it) {
+  return !inPrintable(it) || state.items.some((o) => o !== it && o.page === it.page && collides(it, o, 0));
+}
+
+// Image is scaled to cover the frame (times zoom); cx/cy in [-1, 1] pan across the overflow.
+function cropGeom(it) {
+  const im = images.get(it.src);
+  const rot = ((it.rot % 360) + 360) % 360;
+  const sw = rot % 180 ? im.h : im.w;
+  const sh = rot % 180 ? im.w : im.h;
+  const s = Math.max(it.w / sw, it.h / sh) * it.zoom; // mm per source pixel
+  const rx = Math.max(0, (sw * s - it.w) / 2);
+  const ry = Math.max(0, (sh * s - it.h) / 2);
+  return { s, rx, ry, rot, dw: im.w * s, dh: im.h * s, tx: -it.cx * rx, ty: -it.cy * ry, dpi: 25.4 / s };
+}
+
+// Rotate the whole photo 90° (clockwise by default): frame swaps and the crop follows.
+function rotateFrame(it, ccw = false) {
+  [it.w, it.h] = [it.h, it.w];
+  it.rot = (it.rot + (ccw ? 270 : 90)) % 360;
+  [it.cx, it.cy] = ccw ? [it.cy, -it.cx] : [-it.cy, it.cx];
+}
+
+// Rotation chosen by the layout engine: never turns an upright photo upside down.
+function autoRotate(it) {
+  rotateFrame(it, it.rot === 90 || it.rot === 180);
+}
+
+function findSpot(w, h, page, exclude) {
+  const p = printable(), g = state.sheet.gap;
+  if (w > p.x1 - p.x0 + EPS || h > p.y1 - p.y0 + EPS) return null;
+  const others = state.items.filter((o) => o.page === page && o !== exclude);
+  const xs = [p.x0, ...others.map((o) => o.x + o.w + g)].sort((a, b) => a - b);
+  const ys = [p.y0, ...others.map((o) => o.y + o.h + g)].sort((a, b) => a - b);
+  for (const y of ys) {
+    for (const x of xs) {
+      if (x + w > p.x1 + EPS || y + h > p.y1 + EPS) continue;
+      const r = { x, y, w, h };
+      if (!others.some((o) => collides(r, o, g))) return { x, y };
+    }
+  }
+  return null;
+}
+
+function tryPlaceOnPage(it, page) {
+  let s = findSpot(it.w, it.h, page, it);
+  if (s) { Object.assign(it, s, { page }); return true; }
+  if (state.allowRotate && Math.abs(it.w - it.h) > EPS) {
+    s = findSpot(it.h, it.w, page, it);
+    if (s) { autoRotate(it); Object.assign(it, s, { page }); return true; }
+  }
+  return false;
+}
+
+// Places an item that is not yet in state.items into the first free spot.
+function placeItem(it) {
+  const n = state.items.length ? usedPages() : 1;
+  for (let page = 0; page <= n; page++) if (tryPlaceOnPage(it, page)) return;
+  const p = printable();
+  Object.assign(it, { x: p.x0, y: p.y0, page: state.items.length ? n : 0 });
+}
+
+/* ---------------- Auto arrange (MaxRects) ---------------- */
+
+function score(heur, f, w, h) {
+  const dw = f.w - w, dh = f.h - h;
+  switch (heur) {
+    case 'bssf': return [Math.min(dw, dh), Math.max(dw, dh)];
+    case 'blsf': return [Math.max(dw, dh), Math.min(dw, dh)];
+    case 'baf': return [f.w * f.h - w * h, Math.min(dw, dh)];
+    default: return [f.y + h, f.x];
+  }
+}
+
+function contains(b, a) {
+  return a.x >= b.x - EPS && a.y >= b.y - EPS && a.x + a.w <= b.x + b.w + EPS && a.y + a.h <= b.y + b.h + EPS;
+}
+
+function splitFree(free, u) {
+  const out = [];
+  for (const f of free) {
+    if (u.x >= f.x + f.w - EPS || u.x + u.w <= f.x + EPS || u.y >= f.y + f.h - EPS || u.y + u.h <= f.y + EPS) {
+      out.push(f);
+      continue;
+    }
+    if (u.x > f.x + EPS) out.push({ x: f.x, y: f.y, w: u.x - f.x, h: f.h });
+    if (u.x + u.w < f.x + f.w - EPS) out.push({ x: u.x + u.w, y: f.y, w: f.x + f.w - u.x - u.w, h: f.h });
+    if (u.y > f.y + EPS) out.push({ x: f.x, y: f.y, w: f.w, h: u.y - f.y });
+    if (u.y + u.h < f.y + f.h - EPS) out.push({ x: f.x, y: u.y + u.h, w: f.w, h: f.y + f.h - u.y - u.h });
+  }
+  return out.filter((a, i) => !out.some((b, j) => j !== i && contains(b, a) && (j < i || !contains(a, b))));
+}
+
+function packPage(rects, W, H, heur, allowRot) {
+  let free = [{ x: 0, y: 0, w: W, h: H }];
+  const placed = [], rest = [];
+  for (const r of rects) {
+    let best = null;
+    for (const f of free) {
+      for (const rotd of allowRot && Math.abs(r.w - r.h) > EPS ? [false, true] : [false]) {
+        const w = rotd ? r.h : r.w, h = rotd ? r.w : r.h;
+        if (w > f.w + EPS || h > f.h + EPS) continue;
+        const s = score(heur, f, w, h);
+        if (rotd) s[1] += 0.001;
+        if (!best || s[0] < best.s[0] - EPS || (Math.abs(s[0] - best.s[0]) <= EPS && s[1] < best.s[1])) {
+          best = { x: f.x, y: f.y, w, h, rotd, s };
+        }
+      }
+    }
+    if (!best) { rest.push(r); continue; }
+    placed.push({ r, x: best.x, y: best.y, rotd: best.rotd, w: best.w, h: best.h });
+    free = splitFree(free, best);
+  }
+  return { placed, rest };
+}
+
+function lexLess(a, b) {
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    const x = a[i] ?? 0, y = b[i] ?? 0;
+    if (Math.abs(x - y) > EPS) return x < y;
+  }
+  return false;
+}
+
+function autoArrange(withHistory = true) {
+  if (!state.items.length) return;
+  if (withHistory) pushHistory();
+  const p = printable(), g = state.sheet.gap;
+  const W = p.x1 - p.x0 + g, H = p.y1 - p.y0 + g;
+  const sorts = [
+    (a, b) => b.w * b.h - a.w * a.h,
+    (a, b) => Math.max(b.w, b.h) - Math.max(a.w, a.h),
+    (a, b) => b.h - a.h || b.w - a.w,
+    (a, b) => b.w - a.w || b.h - a.h,
+  ];
+  let best = null;
+  const variants = [];
+  for (const sort of sorts) {
+    for (const heur of ['bssf', 'baf', 'blsf', 'bl']) {
+      for (const rot of state.allowRotate ? [false, true] : [false]) variants.push([sort, heur, rot]);
+    }
+  }
+  for (const [sort, heur, rot] of variants) {
+    let rest = state.items.map((it) => ({ it, w: it.w + g, h: it.h + g })).sort(sort);
+    const pages = [];
+    while (rest.length) {
+      const res = packPage(rest, W, H, heur, rot);
+      if (!res.placed.length) { // bigger than the sheet: give it its own page
+        res.placed.push({ r: rest[0], x: 0, y: 0, rotd: false, w: rest[0].w, h: rest[0].h });
+        res.rest = rest.slice(1);
+      }
+      pages.push(res.placed);
+      rest = res.rest;
+    }
+    const last = pages[pages.length - 1];
+    // Fewest sheets, fullest early sheets, fewest rotated photos, then most compact last sheet.
+    const key = [
+      pages.length,
+      ...pages.map((pl) => -pl.reduce((s, q) => s + q.w * q.h, 0)),
+      pages.flat().filter((q) => q.rotd).length,
+      Math.max(...last.map((q) => q.y + q.h)),
+    ];
+    if (!best || lexLess(key, best.key)) best = { key, pages };
+  }
+  best.pages.forEach((pl, page) => pl.forEach((q) => {
+    const it = q.r.it;
+    if (q.rotd) autoRotate(it);
+    it.x = p.x0 + q.x;
+    it.y = p.y0 + q.y;
+    it.page = page;
+  }));
+  render();
+}
+
+/* ---------------- Rendering ---------------- */
+
+const pagesEl = $('pages');
+const itemEls = new Map();
+const pageEls = [];
+
+function render() {
+  const z = state.zoom;
+  const { w: W, h: H, margin: m } = state.sheet;
+  const n = usedPages() + (drag && drag.mode === 'move' && drag.moved ? 1 : 0);
+
+  while (pageEls.length < n) {
+    const el = document.createElement('div');
+    el.className = 'page';
+    el.innerHTML = '<div class="margin"></div><div class="page-label"></div>';
+    pagesEl.appendChild(el);
+    pageEls.push(el);
+  }
+  while (pageEls.length > n) pageEls.pop().remove();
+
+  const realPages = usedPages();
+  pageEls.forEach((el, i) => {
+    el.style.width = W * z + 'px';
+    el.style.height = H * z + 'px';
+    Object.assign(el.firstChild.style, { left: m * z + 'px', top: m * z + 'px', right: m * z + 'px', bottom: m * z + 'px' });
+    el.children[1].textContent = i < realPages ? `Ark ${i + 1} av ${realPages} · ${fmt(W)} × ${fmt(H)} mm` : '';
+    el.classList.toggle('empty', !state.items.length);
+    el.classList.toggle('ghost', i >= realPages);
+  });
+
+  const alive = new Set();
+  for (const it of state.items) {
+    alive.add(it.id);
+    let el = itemEls.get(it.id);
+    if (!el) {
+      el = document.createElement('div');
+      el.className = 'item';
+      el.dataset.id = it.id;
+      const img = document.createElement('img');
+      img.draggable = false;
+      img.alt = '';
+      img.src = images.get(it.src).url;
+      const warn = document.createElement('div');
+      warn.className = 'warn';
+      el.append(img, warn);
+      itemEls.set(it.id, el);
+    }
+    if (el.parentNode !== pageEls[it.page]) pageEls[it.page].appendChild(el);
+    Object.assign(el.style, { left: it.x * z + 'px', top: it.y * z + 'px', width: it.w * z + 'px', height: it.h * z + 'px' });
+    const g = cropGeom(it);
+    Object.assign(el.firstChild.style, {
+      width: g.dw * z + 'px',
+      height: g.dh * z + 'px',
+      transform: `translate(-50%,-50%) translate(${g.tx * z}px,${g.ty * z}px) rotate(${g.rot}deg)`,
+    });
+    const problem = hasProblem(it);
+    const lowres = g.dpi < 150;
+    el.classList.toggle('selected', it.id === state.selected);
+    el.classList.toggle('crop', it.id === state.selected && state.cropMode);
+    el.classList.toggle('problem', problem);
+    const label = problem ? (inPrintable(it) ? 'Overlapper' : 'Utenfor marg') : lowres ? `Lav oppløsning (${Math.round(g.dpi)} DPI)` : '';
+    el.lastChild.innerHTML = label ? `<span>${label}</span>` : '';
+  }
+  for (const [id, el] of itemEls) {
+    if (!alive.has(id)) { el.remove(); itemEls.delete(id); }
+  }
+
+  updatePanel();
+  updateStatus();
+  saveSettings();
+}
+
+function updateStatus() {
+  const n = state.items.length;
+  const problems = state.items.filter(hasProblem).length;
+  $('status').textContent = n
+    ? `${n} bilde${n === 1 ? '' : 'r'} · ${usedPages()} ark${problems ? ` · ⚠ ${problems}` : ''}`
+    : '';
+  $('zoomLabel').textContent = Math.round((state.zoom / (96 / 25.4)) * 100) + ' %';
+}
+
+function setValue(id, v) {
+  const el = $(id);
+  if (document.activeElement !== el) el.value = v;
+}
+
+function matchPreset(list, w, h) {
+  const hit = list.find(([, a, b]) => a && ((Math.abs(a - w) < 0.05 && Math.abs(b - h) < 0.05) || (Math.abs(a - h) < 0.05 && Math.abs(b - w) < 0.05)));
+  return hit ? hit[0] : 'Egendefinert';
+}
+
+function updatePanel() {
+  const it = sel();
+  $('selPanel').hidden = !it;
+  if (!it) return;
+  const im = images.get(it.src);
+  const g = cropGeom(it);
+  $('selName').textContent = `${im.name} · ${im.w}×${im.h} px`;
+  const dpi = Math.round(g.dpi);
+  const badge = $('selDpi');
+  badge.textContent = `${dpi} DPI på utskrift${dpi < 150 ? ' – kan bli uskarpt' : ''}`;
+  badge.className = 'badge' + (dpi < 150 ? ' bad' : dpi < 250 ? ' ok' : '');
+  setValue('selW', fmt(it.w));
+  setValue('selH', fmt(it.h));
+  $('selSize').value = matchPreset(SIZES, it.w, it.h);
+  setValue('selZoom', it.zoom);
+  $('selCrop').classList.toggle('active', state.cropMode);
+}
+
+function syncSheetInputs() {
+  const s = state.sheet;
+  setValue('paperW', fmt(s.w));
+  setValue('paperH', fmt(s.h));
+  setValue('margin', s.margin);
+  setValue('gap', s.gap);
+  $('paperPreset').value = matchPreset(PAPERS, s.w, s.h);
+  $('cutLines').checked = s.cutLines;
+  $('allowRotate').checked = state.allowRotate;
+  setValue('defW', fmt(state.defaultSize.w));
+  setValue('defH', fmt(state.defaultSize.h));
+  $('defaultSize').value = matchPreset(SIZES, state.defaultSize.w, state.defaultSize.h);
+  $('dpi').value = String(state.dpi);
+}
+
+function setZoom(z) {
+  const c = pagesEl.getBoundingClientRect();
+  const cx = pagesEl.scrollLeft + c.width / 2, cy = pagesEl.scrollTop + c.height / 2;
+  const old = state.zoom;
+  state.zoom = clamp(z, 0.3, 15);
+  render();
+  pagesEl.scrollLeft = cx * (state.zoom / old) - c.width / 2;
+  pagesEl.scrollTop = cy * (state.zoom / old) - c.height / 2;
+}
+function zoomFit() {
+  const c = pagesEl.getBoundingClientRect();
+  state.zoom = clamp(Math.min((c.width - 90) / state.sheet.w, (c.height - 90) / state.sheet.h), 0.3, 15);
+  render();
+}
+
+let toastTimer;
+function toast(msg, ms = 2500) {
+  const t = $('toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  clearTimeout(toastTimer);
+  if (ms) toastTimer = setTimeout(() => t.classList.remove('show'), ms);
+}
+
+/* ---------------- Adding images ---------------- */
+
+function loadImage(url) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = reject;
+    img.src = url;
+  });
+}
+
+async function addFiles(files) {
+  const list = [...files].filter((f) => f.type.startsWith('image/'));
+  if (!list.length) return;
+  pushHistory();
+  let last = null;
+  for (const f of list) {
+    const url = URL.createObjectURL(f);
+    let img;
+    try {
+      img = await loadImage(url);
+    } catch {
+      URL.revokeObjectURL(url);
+      toast(`Kunne ikke lese ${f.name} (formatet støttes ikke av nettleseren)`, 4000);
+      continue;
+    }
+    const src = 's' + nextId++;
+    images.set(src, { img, url, name: f.name, w: img.naturalWidth, h: img.naturalHeight });
+    const d = state.defaultSize;
+    const long = Math.max(d.w, d.h), short = Math.min(d.w, d.h);
+    const landscape = img.naturalWidth > img.naturalHeight;
+    const it = {
+      id: nextId++, src, x: 0, y: 0, page: 0, rot: 0, zoom: 1, cx: 0, cy: 0,
+      w: landscape ? long : short, h: landscape ? short : long,
+    };
+    placeItem(it);
+    state.items.push(it);
+    last = it;
+  }
+  if (last) {
+    state.selected = last.id;
+    state.cropMode = false;
+    render();
+    toast(`${list.length} bilde${list.length === 1 ? '' : 'r'} lagt til`);
+  }
+}
+
+/* ---------------- Item actions ---------------- */
+
+function duplicateSel() {
+  const it = sel();
+  if (!it) return;
+  pushHistory();
+  const copy = { ...it, id: nextId++ };
+  placeItem(copy);
+  state.items.push(copy);
+  state.selected = copy.id;
+  state.cropMode = false;
+  render();
+}
+
+function fillSheet() {
+  const it = sel();
+  if (!it) return;
+  pushHistory();
+  let count = 0;
+  for (;;) {
+    const copy = { ...it, id: nextId++ };
+    if (!tryPlaceOnPage(copy, it.page)) break;
+    state.items.push(copy);
+    count++;
+  }
+  render();
+  toast(count ? `La til ${count} kopi${count === 1 ? '' : 'er'}` : 'Det er ikke plass til flere på dette arket');
+}
+
+function deleteSel() {
+  if (!sel()) return;
+  pushHistory();
+  state.items = state.items.filter((i) => i.id !== state.selected);
+  state.selected = null;
+  state.cropMode = false;
+  compactPages();
+  render();
+}
+
+// Remove empty pages in the middle of the document.
+function compactPages() {
+  const used = [...new Set(state.items.map((i) => i.page))].sort((a, b) => a - b);
+  state.items.forEach((i) => { i.page = used.indexOf(i.page); });
+}
+
+function setSelSize(w, h) {
+  const it = sel();
+  if (!it) return;
+  pushHistory();
+  it.w = clamp(w, 5, 5000);
+  it.h = clamp(h, 5, 5000);
+  render();
+}
+
+function applySizeToAll() {
+  const it = sel();
+  if (!it) return;
+  pushHistory();
+  const long = Math.max(it.w, it.h), short = Math.min(it.w, it.h);
+  for (const o of state.items) {
+    const im = images.get(o.src);
+    const landscape = Math.abs(o.w - o.h) > EPS ? o.w > o.h : (o.rot % 180 ? im.h > im.w : im.w > im.h);
+    o.w = landscape ? long : short;
+    o.h = landscape ? short : long;
+  }
+  autoArrange(false);
+}
+
+/* ---------------- Printing ---------------- */
+
+function pagesWithItems() {
+  return [...new Set(state.items.map((i) => i.page))].sort((a, b) => a - b);
+}
+
+function renderPageCanvas(page, dpi) {
+  const { w: W, h: H, cutLines } = state.sheet;
+  const k = dpi / 25.4;
+  const c = document.createElement('canvas');
+  c.width = Math.round(W * k);
+  c.height = Math.round(H * k);
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, c.width, c.height);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  for (const it of state.items.filter((i) => i.page === page)) {
+    const g = cropGeom(it);
+    const im = images.get(it.src);
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(it.x * k, it.y * k, it.w * k, it.h * k);
+    ctx.clip();
+    ctx.translate((it.x + it.w / 2 + g.tx) * k, (it.y + it.h / 2 + g.ty) * k);
+    ctx.rotate((g.rot * Math.PI) / 180);
+    ctx.drawImage(im.img, (-g.dw * k) / 2, (-g.dh * k) / 2, g.dw * k, g.dh * k);
+    ctx.restore();
+    if (cutLines) {
+      ctx.strokeStyle = '#bdbdbd';
+      ctx.lineWidth = Math.max(1, 0.1 * k);
+      ctx.strokeRect(it.x * k, it.y * k, it.w * k, it.h * k);
+    }
+  }
+  return c;
+}
+
+const nextFrame = () => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
+
+async function doPrint() {
+  if (!state.items.length) return toast('Legg til bilder først');
+  const root = $('print-root');
+  for (const img of root.querySelectorAll('img')) URL.revokeObjectURL(img.src);
+  root.innerHTML = '';
+  const { w: W, h: H } = state.sheet;
+  $('pageStyle').textContent = `@page { size: ${W}mm ${H}mm; margin: 0; } .pp { width: ${W}mm; height: ${H}mm; }`;
+  const pages = pagesWithItems();
+  for (const [i, p] of pages.entries()) {
+    toast(`Klargjør ark ${i + 1} av ${pages.length} …`, 0);
+    await nextFrame();
+    const c = renderPageCanvas(p, state.dpi);
+    const blob = await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.95));
+    const img = await loadImage(URL.createObjectURL(blob));
+    const d = document.createElement('div');
+    d.className = 'pp';
+    d.appendChild(img);
+    root.appendChild(d);
+  }
+  $('toast').classList.remove('show');
+  window.print();
+}
+
+let jsPdfPromise;
+function loadJsPdf() {
+  jsPdfPromise ||= new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = 'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js';
+    s.onload = resolve;
+    s.onerror = () => { jsPdfPromise = null; reject(new Error('Kunne ikke laste PDF-biblioteket')); };
+    document.head.appendChild(s);
+  });
+  return jsPdfPromise;
+}
+
+async function doPdf() {
+  if (!state.items.length) return toast('Legg til bilder først');
+  try {
+    toast('Laster PDF-bibliotek …', 0);
+    await loadJsPdf();
+    const { w: W, h: H } = state.sheet;
+    const orientation = W > H ? 'landscape' : 'portrait';
+    const pdf = new window.jspdf.jsPDF({ unit: 'mm', format: [W, H], orientation, compress: true });
+    const pages = pagesWithItems();
+    for (const [i, p] of pages.entries()) {
+      toast(`Lager PDF: ark ${i + 1} av ${pages.length} …`, 0);
+      await nextFrame();
+      if (i > 0) pdf.addPage([W, H], orientation);
+      const c = renderPageCanvas(p, state.dpi);
+      pdf.addImage(c.toDataURL('image/jpeg', 0.92), 'JPEG', 0, 0, W, H, undefined, 'FAST');
+    }
+    pdf.save('print.pdf');
+    toast('PDF lastet ned');
+  } catch (err) {
+    toast(err.message || 'Noe gikk galt', 4000);
+  }
+}
+
+/* ---------------- Pointer interaction ---------------- */
+
+function pageIndexAt(clientY) {
+  let best = 0, bestD = Infinity;
+  pageEls.forEach((el, i) => {
+    const r = el.getBoundingClientRect();
+    const d = clientY < r.top ? r.top - clientY : clientY > r.bottom ? clientY - r.bottom : 0;
+    if (d < bestD) { bestD = d; best = i; }
+  });
+  return best;
+}
+
+function snapPos(it, x, y, page) {
+  const th = 8 / state.zoom;
+  const p = printable(), g = state.sheet.gap;
+  const xs = [p.x0, p.x1 - it.w], ys = [p.y0, p.y1 - it.h];
+  for (const o of state.items) {
+    if (o === it || o.page !== page) continue;
+    xs.push(o.x, o.x + o.w - it.w, o.x + o.w + g, o.x - g - it.w);
+    ys.push(o.y, o.y + o.h - it.h, o.y + o.h + g, o.y - g - it.h);
+  }
+  const pick = (v, arr) => {
+    let best = v, d = th;
+    for (const a of arr) if (Math.abs(a - v) < d) { d = Math.abs(a - v); best = a; }
+    return best;
+  };
+  return { x: pick(x, xs), y: pick(y, ys) };
+}
+
+pagesEl.addEventListener('pointerdown', (e) => {
+  if (e.button !== 0) return;
+  const el = e.target.closest('.item');
+  if (!el) {
+    if (state.selected !== null) { state.selected = null; state.cropMode = false; render(); }
+    return;
+  }
+  e.preventDefault();
+  const it = state.items.find((i) => i.id === +el.dataset.id);
+  if (state.selected !== it.id) { state.selected = it.id; state.cropMode = false; }
+  const r = el.getBoundingClientRect();
+  drag = {
+    it, mode: state.cropMode ? 'crop' : 'move', moved: false, snap: snapshot(),
+    sx: e.clientX, sy: e.clientY, cx: it.cx, cy: it.cy,
+    ox: (e.clientX - r.left) / state.zoom, oy: (e.clientY - r.top) / state.zoom,
+  };
+  render();
+});
+
+window.addEventListener('pointermove', (e) => {
+  if (!drag) return;
+  const { it } = drag;
+  const z = state.zoom;
+  if (!drag.moved) {
+    if (Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) < 3) return;
+    drag.moved = true;
+    undoStack.push(drag.snap);
+    redoStack.length = 0;
+    render(); // adds the ghost page for dropping onto a new sheet
+  }
+  if (drag.mode === 'crop') {
+    const g = cropGeom(it);
+    const dx = (e.clientX - drag.sx) / z, dy = (e.clientY - drag.sy) / z;
+    it.cx = g.rx > EPS ? clamp(drag.cx - dx / g.rx, -1, 1) : 0;
+    it.cy = g.ry > EPS ? clamp(drag.cy - dy / g.ry, -1, 1) : 0;
+  } else {
+    const page = pageIndexAt(e.clientY);
+    const pr = pageEls[page].getBoundingClientRect();
+    let x = (e.clientX - pr.left) / z - drag.ox;
+    let y = (e.clientY - pr.top) / z - drag.oy;
+    if (!e.altKey) ({ x, y } = snapPos(it, x, y, page));
+    it.x = clamp(x, 0, Math.max(0, state.sheet.w - it.w));
+    it.y = clamp(y, 0, Math.max(0, state.sheet.h - it.h));
+    it.page = page;
+  }
+  render();
+});
+
+window.addEventListener('pointerup', () => {
+  if (!drag) return;
+  const moved = drag.moved;
+  drag = null;
+  if (moved) { compactPages(); render(); }
+});
+
+pagesEl.addEventListener('dblclick', (e) => {
+  const el = e.target.closest('.item');
+  if (!el) return;
+  state.selected = +el.dataset.id;
+  state.cropMode = !state.cropMode;
+  render();
+});
+
+let lastWheel = 0;
+pagesEl.addEventListener('wheel', (e) => {
+  if (e.ctrlKey || e.metaKey) {
+    e.preventDefault();
+    setZoom(state.zoom * Math.exp(-e.deltaY * 0.0015));
+    return;
+  }
+  const it = sel();
+  if (!it || !state.cropMode) return;
+  e.preventDefault();
+  if (Date.now() - lastWheel > 600) pushHistory();
+  lastWheel = Date.now();
+  it.zoom = clamp(it.zoom * Math.exp(-e.deltaY * 0.0015), 1, 5);
+  render();
+}, { passive: false });
+
+/* ---------------- Keyboard, drop, paste ---------------- */
+
+document.addEventListener('keydown', (e) => {
+  if (e.target.matches('input, select, textarea')) return;
+  const mod = e.ctrlKey || e.metaKey;
+  const key = e.key.toLowerCase();
+  if (mod && key === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
+  if (mod && key === 'y') { e.preventDefault(); redo(); return; }
+  if (mod && key === 'p') { e.preventDefault(); doPrint(); return; }
+  const it = sel();
+  if (!it) return;
+  if (key === 'delete' || key === 'backspace') { e.preventDefault(); deleteSel(); }
+  else if (mod && key === 'd') { e.preventDefault(); duplicateSel(); }
+  else if (key === 'r' && !mod) { pushHistory(); rotateFrame(it); render(); }
+  else if (key === 'enter') { state.cropMode = !state.cropMode; render(); }
+  else if (key === 'escape') { if (state.cropMode) state.cropMode = false; else state.selected = null; render(); }
+  else if (key.startsWith('arrow')) {
+    e.preventDefault();
+    pushHistory();
+    const step = e.shiftKey ? 10 : 1;
+    if (key === 'arrowleft') it.x -= step;
+    if (key === 'arrowright') it.x += step;
+    if (key === 'arrowup') it.y -= step;
+    if (key === 'arrowdown') it.y += step;
+    it.x = clamp(it.x, 0, Math.max(0, state.sheet.w - it.w));
+    it.y = clamp(it.y, 0, Math.max(0, state.sheet.h - it.h));
+    render();
+  }
+});
+
+let dragDepth = 0;
+const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
+window.addEventListener('dragenter', (e) => { if (hasFiles(e)) { dragDepth++; $('dropOverlay').hidden = false; } });
+window.addEventListener('dragleave', (e) => { if (hasFiles(e) && --dragDepth <= 0) { dragDepth = 0; $('dropOverlay').hidden = true; } });
+window.addEventListener('dragover', (e) => { if (hasFiles(e)) e.preventDefault(); });
+window.addEventListener('drop', (e) => {
+  if (!hasFiles(e)) return;
+  e.preventDefault();
+  dragDepth = 0;
+  $('dropOverlay').hidden = true;
+  addFiles(e.dataTransfer.files);
+});
+document.addEventListener('paste', (e) => {
+  const files = [...(e.clipboardData?.files || [])];
+  if (files.length) { e.preventDefault(); addFiles(files); }
+});
+
+/* ---------------- Panel bindings ---------------- */
+
+function fillSelect(el, list) {
+  el.innerHTML = list.map(([name]) => `<option>${name}</option>`).join('');
+}
+const numOr = (id, fallback) => {
+  const v = parseFloat(String($(id).value).replace(',', '.'));
+  return Number.isFinite(v) ? v : fallback;
+};
+
+function orient(presetW, presetH, landscape) {
+  const long = Math.max(presetW, presetH), short = Math.min(presetW, presetH);
+  return landscape ? [long, short] : [short, long];
+}
+
+function bindPanel() {
+  fillSelect($('paperPreset'), PAPERS);
+  fillSelect($('defaultSize'), SIZES);
+  fillSelect($('selSize'), SIZES);
+
+  const sheetChange = (fn, fit = false) => () => {
+    pushHistory();
+    fn(state.sheet);
+    syncSheetInputs();
+    fit ? zoomFit() : render();
+  };
+
+  $('paperPreset').onchange = (e) => {
+    const p = PAPERS.find((q) => q[0] === e.target.value);
+    if (!p[1]) return;
+    sheetChange((s) => { [s.w, s.h] = orient(p[1], p[2], s.w > s.h); }, true)();
+  };
+  $('paperW').onchange = sheetChange((s) => { s.w = clamp(numOr('paperW', s.w), 20, 5000); }, true);
+  $('paperH').onchange = sheetChange((s) => { s.h = clamp(numOr('paperH', s.h), 20, 5000); }, true);
+  $('paperRotate').onclick = sheetChange((s) => { [s.w, s.h] = [s.h, s.w]; }, true);
+  $('margin').onchange = sheetChange((s) => { s.margin = clamp(numOr('margin', s.margin), 0, Math.min(s.w, s.h) / 3); });
+  $('gap').onchange = sheetChange((s) => { s.gap = clamp(numOr('gap', s.gap), 0, 100); });
+  $('cutLines').onchange = sheetChange((s) => { s.cutLines = $('cutLines').checked; });
+
+  $('addBtn').onclick = () => $('fileInput').click();
+  $('fileInput').onchange = (e) => { addFiles(e.target.files); e.target.value = ''; };
+  $('defaultSize').onchange = (e) => {
+    const p = SIZES.find((q) => q[0] === e.target.value);
+    if (p[1]) state.defaultSize = { w: p[1], h: p[2] };
+    syncSheetInputs();
+    saveSettings();
+  };
+  $('defW').onchange = () => { state.defaultSize.w = clamp(numOr('defW', 100), 5, 5000); syncSheetInputs(); saveSettings(); };
+  $('defH').onchange = () => { state.defaultSize.h = clamp(numOr('defH', 150), 5, 5000); syncSheetInputs(); saveSettings(); };
+  $('arrangeBtn').onclick = () => (state.items.length ? autoArrange() : toast('Legg til bilder først'));
+  $('allowRotate').onchange = (e) => { state.allowRotate = e.target.checked; saveSettings(); };
+  $('clearBtn').onclick = () => {
+    if (!state.items.length || !confirm('Fjerne alle bildene?')) return;
+    pushHistory();
+    state.items = [];
+    state.selected = null;
+    state.cropMode = false;
+    render();
+    toast('Alle bilder fjernet – Ctrl+Z for å angre');
+  };
+
+  $('selSize').onchange = (e) => {
+    const it = sel();
+    const p = SIZES.find((q) => q[0] === e.target.value);
+    if (!it || !p[1]) return;
+    const im = images.get(it.src);
+    const landscape = Math.abs(it.w - it.h) > EPS ? it.w > it.h : (it.rot % 180 ? im.h > im.w : im.w > im.h);
+    setSelSize(...orient(p[1], p[2], landscape));
+  };
+  $('selW').onchange = () => { const it = sel(); if (it) setSelSize(numOr('selW', it.w), it.h); };
+  $('selH').onchange = () => { const it = sel(); if (it) setSelSize(it.w, numOr('selH', it.h)); };
+  $('selSwap').onclick = () => { const it = sel(); if (it) setSelSize(it.h, it.w); };
+  $('selZoom').onpointerdown = () => pushHistory();
+  $('selZoom').oninput = (e) => { const it = sel(); if (it) { it.zoom = +e.target.value; render(); } };
+  $('selCrop').onclick = () => { if (sel()) { state.cropMode = !state.cropMode; render(); } };
+  $('selRotate').onclick = () => { const it = sel(); if (it) { pushHistory(); rotateFrame(it); render(); } };
+  $('selResetCrop').onclick = () => {
+    const it = sel();
+    if (!it) return;
+    pushHistory();
+    Object.assign(it, { zoom: 1, cx: 0, cy: 0 });
+    render();
+  };
+  $('selDup').onclick = duplicateSel;
+  $('selFill').onclick = fillSheet;
+  $('selApplyAll').onclick = applySizeToAll;
+  $('selDelete').onclick = deleteSel;
+
+  $('dpi').onchange = (e) => { state.dpi = +e.target.value; saveSettings(); };
+  $('printBtn').onclick = doPrint;
+  $('pdfBtn').onclick = doPdf;
+  $('zoomIn').onclick = () => setZoom(state.zoom * 1.25);
+  $('zoomOut').onclick = () => setZoom(state.zoom / 1.25);
+  $('zoomFit').onclick = zoomFit;
+
+  window.addEventListener('afterprint', () => {
+    const root = $('print-root');
+    for (const img of root.querySelectorAll('img')) URL.revokeObjectURL(img.src);
+    root.innerHTML = '';
+  });
+}
+
+loadSettings();
+bindPanel();
+syncSheetInputs();
+render();
+requestAnimationFrame(zoomFit);
+window.addEventListener('load', zoomFit);
