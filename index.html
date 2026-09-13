@@ -17,7 +17,8 @@
     </header>
 
     <section>
-      <h2>Ark</h2>
+      <h2>Standard ark</h2>
+      <p class="hint">Gjelder alle ark. Hvert ark kan få egen størrelse i linjen over arket.</p>
       <label>Format <select id="paperPreset"></select></label>
       <div class="row">
         <label>Bredde (mm)<input type="number" id="paperW" min="20" step="0.1"></label>
@@ -83,9 +84,10 @@
         </select>
       </label>
       <div class="btns">
-        <button class="primary" id="printBtn">🖨 Skriv ut</button>
-        <button id="pdfBtn">⬇ Last ned PDF</button>
+        <button class="primary" id="printBtn">🖨 Skriv ut alle</button>
+        <button id="pdfBtn">⬇ PDF av alle</button>
       </div>
+      <p class="hint">Vil du ha én jobb per ark, bruk knappene over hvert ark.</p>
       <p class="hint">Velg <b>Faktisk størrelse / skalering 100 %</b> og riktig papirformat i utskriftsdialogen.</p>
     </section>
 
@@ -103,7 +105,7 @@
       <button id="zoomFit" title="Tilpass til vinduet"><span id="zoomLabel">100 %</span></button>
       <button id="zoomIn" title="Zoom inn">+</button>
     </div>
-    <div id="pages"></div>
+    <div id="pages"><button id="addPage">+ Nytt ark</button></div>
   </main>
 </div>
 

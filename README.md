@@ -6,7 +6,9 @@ Enkel nettleserapp for å legge ut bilder på et utskriftsark: velg arkstørrels
 
 ## Funksjoner
 
-- Arkformat (A3/A4/A5/A6, Letter, fotopapir eller egendefinert), marg og avstand mellom bilder
+- Standard arkformat (A3/A4/A5/A6, Letter, fotopapir eller egendefinert), marg og avstand mellom bilder
+- Hvert ark kan overstyre størrelsen og har egne knapper for auto-arrangering, utskrift og PDF, så du får én jobb per ark
+- Legg til tomme ark med egen størrelse og dra bilder over dit
 - Dra inn, velg eller lim inn bilder
 - Størrelse per bilde (10×15, 13×18, passbilde osv. eller egendefinert), bildet beskjæres automatisk til å fylle rammen
 - Beskjæring: dobbeltklikk bildet, dra for å flytte utsnittet og scroll for å zoome

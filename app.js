@@ -17,7 +17,8 @@ const SIZES = [
 ];
 
 const state = {
-  sheet: { w: 210, h: 297, margin: 5, gap: 2, cutLines: false },
+  sheet: { w: 210, h: 297, margin: 5, gap: 2, cutLines: false }, // default for every sheet
+  pages: [],     // per sheet: null = default and removed when empty, {} = kept, {w, h} = own size
   allowRotate: true,
   defaultSize: { w: 100, h: 150 },
   dpi: 300,
@@ -53,7 +54,7 @@ function saveSettings() {
 /* ---------------- History ---------------- */
 
 const undoStack = [], redoStack = [];
-const snapshot = () => JSON.stringify({ items: state.items, sheet: state.sheet });
+const snapshot = () => JSON.stringify({ items: state.items, sheet: state.sheet, pages: state.pages });
 function pushHistory() {
   undoStack.push(snapshot());
   if (undoStack.length > 100) undoStack.shift();
@@ -63,6 +64,7 @@ function restore(s) {
   const d = JSON.parse(s);
   state.items = d.items;
   state.sheet = d.sheet;
+  state.pages = d.pages || [];
   if (!sel()) { state.selected = null; state.cropMode = false; }
   syncSheetInputs();
   render();
@@ -70,21 +72,48 @@ function restore(s) {
 function undo() { if (undoStack.length) { redoStack.push(snapshot()); restore(undoStack.pop()); } }
 function redo() { if (redoStack.length) { undoStack.push(snapshot()); restore(redoStack.pop()); } }
 
-/* ---------------- Geometry ---------------- */
+/* ---------------- Sheets ---------------- */
 
 const sel = () => state.items.find((i) => i.id === state.selected);
-const printable = () => {
-  const { w, h, margin: m } = state.sheet;
-  return { x0: m, y0: m, x1: w - m, y1: h - m };
-};
+const pageHasItems = (page) => state.items.some((i) => i.page === page);
 const usedPages = () => state.items.reduce((n, i) => Math.max(n, i.page + 1), 1);
+const pageCount = () => Math.max(usedPages(), state.pages.length);
+
+function sheetOf(page) {
+  const o = state.pages[page];
+  return { ...state.sheet, w: o?.w ?? state.sheet.w, h: o?.h ?? state.sheet.h };
+}
+function printable(page) {
+  const { w, h, margin: m } = sheetOf(page);
+  return { x0: m, y0: m, x1: w - m, y1: h - m };
+}
+
+// Drops empty sheets that are not kept, and renumbers the rest.
+function compactPages() {
+  const map = [], pages = [];
+  for (let i = 0; i < pageCount(); i++) {
+    if (pageHasItems(i) || state.pages[i]) {
+      map[i] = pages.length;
+      pages.push(state.pages[i] || null);
+    }
+  }
+  state.items.forEach((it) => { it.page = map[it.page]; });
+  state.pages = pages;
+}
+
+function sizeName(w, h) {
+  const name = matchPreset(PAPERS, w, h);
+  return name === 'Egendefinert' ? `${fmt(w)}×${fmt(h)} mm` : name;
+}
+
+/* ---------------- Geometry ---------------- */
 
 function collides(a, b, g) {
   return a.x < b.x + b.w + g - EPS && b.x < a.x + a.w + g - EPS &&
          a.y < b.y + b.h + g - EPS && b.y < a.y + a.h + g - EPS;
 }
 function inPrintable(it) {
-  const p = printable();
+  const p = printable(it.page);
   return it.x >= p.x0 - EPS && it.y >= p.y0 - EPS && it.x + it.w <= p.x1 + EPS && it.y + it.h <= p.y1 + EPS;
 }
 function hasProblem(it) {
@@ -116,7 +145,7 @@ function autoRotate(it) {
 }
 
 function findSpot(w, h, page, exclude) {
-  const p = printable(), g = state.sheet.gap;
+  const p = printable(page), g = state.sheet.gap;
   if (w > p.x1 - p.x0 + EPS || h > p.y1 - p.y0 + EPS) return null;
   const others = state.items.filter((o) => o.page === page && o !== exclude);
   const xs = [p.x0, ...others.map((o) => o.x + o.w + g)].sort((a, b) => a - b);
@@ -143,10 +172,11 @@ function tryPlaceOnPage(it, page) {
 
 // Places an item that is not yet in state.items into the first free spot.
 function placeItem(it) {
-  const n = state.items.length ? usedPages() : 1;
+  const n = pageCount();
   for (let page = 0; page <= n; page++) if (tryPlaceOnPage(it, page)) return;
-  const p = printable();
-  Object.assign(it, { x: p.x0, y: p.y0, page: state.items.length ? n : 0 });
+  const page = state.items.length ? n : 0;
+  const p = printable(page);
+  Object.assign(it, { x: p.x0, y: p.y0, page });
 }
 
 /* ---------------- Auto arrange (MaxRects) ---------------- */
@@ -211,30 +241,37 @@ function lexLess(a, b) {
   return false;
 }
 
-function autoArrange(withHistory = true) {
-  if (!state.items.length) return;
+// scopePage = null arranges everything across all sheets; a number arranges only that sheet
+// (whatever does not fit goes onto new sheets at the end).
+function autoArrange(scopePage = null, withHistory = true) {
+  const items = scopePage === null ? state.items : state.items.filter((i) => i.page === scopePage);
+  if (!items.length) return;
   if (withHistory) pushHistory();
-  const p = printable(), g = state.sheet.gap;
-  const W = p.x1 - p.x0 + g, H = p.y1 - p.y0 + g;
+  const n = pageCount();
+  const given = scopePage === null ? [...Array(n).keys()] : [scopePage];
+  const pageAt = (k) => (k < given.length ? given[k] : n + k - given.length);
+  const g = state.sheet.gap;
   const sorts = [
     (a, b) => b.w * b.h - a.w * a.h,
     (a, b) => Math.max(b.w, b.h) - Math.max(a.w, a.h),
     (a, b) => b.h - a.h || b.w - a.w,
     (a, b) => b.w - a.w || b.h - a.h,
   ];
-  let best = null;
   const variants = [];
   for (const sort of sorts) {
     for (const heur of ['bssf', 'baf', 'blsf', 'bl']) {
       for (const rot of state.allowRotate ? [false, true] : [false]) variants.push([sort, heur, rot]);
     }
   }
+  let best = null;
   for (const [sort, heur, rot] of variants) {
-    let rest = state.items.map((it) => ({ it, w: it.w + g, h: it.h + g })).sort(sort);
+    let rest = items.map((it) => ({ it, w: it.w + g, h: it.h + g })).sort(sort);
     const pages = [];
     while (rest.length) {
-      const res = packPage(rest, W, H, heur, rot);
-      if (!res.placed.length) { // bigger than the sheet: give it its own page
+      const k = pages.length;
+      const p = printable(pageAt(k));
+      const res = packPage(rest, p.x1 - p.x0 + g, p.y1 - p.y0 + g, heur, rot);
+      if (!res.placed.length && k >= given.length) { // bigger than a new sheet: give it its own
         res.placed.push({ r: rest[0], x: 0, y: 0, rotd: false, w: rest[0].w, h: rest[0].h });
         res.rest = rest.slice(1);
       }
@@ -247,48 +284,84 @@ function autoArrange(withHistory = true) {
       pages.length,
       ...pages.map((pl) => -pl.reduce((s, q) => s + q.w * q.h, 0)),
       pages.flat().filter((q) => q.rotd).length,
-      Math.max(...last.map((q) => q.y + q.h)),
+      last.length ? Math.max(...last.map((q) => q.y + q.h)) : 0,
     ];
     if (!best || lexLess(key, best.key)) best = { key, pages };
   }
-  best.pages.forEach((pl, page) => pl.forEach((q) => {
-    const it = q.r.it;
-    if (q.rotd) autoRotate(it);
-    it.x = p.x0 + q.x;
-    it.y = p.y0 + q.y;
-    it.page = page;
-  }));
+  best.pages.forEach((pl, k) => {
+    const page = pageAt(k);
+    const p = printable(page);
+    pl.forEach((q) => {
+      const it = q.r.it;
+      if (q.rotd) autoRotate(it);
+      it.x = p.x0 + q.x;
+      it.y = p.y0 + q.y;
+      it.page = page;
+    });
+  });
+  compactPages();
   render();
 }
 
 /* ---------------- Rendering ---------------- */
 
 const pagesEl = $('pages');
+const addPageEl = $('addPage');
 const itemEls = new Map();
 const pageEls = [];
 
+function pageHeadHtml(i) {
+  const o = state.pages[i];
+  const sh = sheetOf(i);
+  const own = o?.w != null;
+  const preset = matchPreset(PAPERS, sh.w, sh.h);
+  let opts = `<option value="">Standard (${sizeName(state.sheet.w, state.sheet.h)})</option>`;
+  for (const [name, w] of PAPERS) {
+    if (w) opts += `<option${own && preset === name ? ' selected' : ''}>${name}</option>`;
+  }
+  if (own && preset === 'Egendefinert') opts += `<option value="custom" selected>${fmt(sh.w)} × ${fmt(sh.h)} mm</option>`;
+  opts += '<option value="ask">Egendefinert…</option>';
+  const empty = !pageHasItems(i);
+  const d = `data-page="${i}"`;
+  return `<b>Ark ${i + 1}</b>
+    <select data-act="size" ${d} title="Arkstørrelse for dette arket">${opts}</select>
+    <button data-act="rotate" ${d} title="Stående / liggende">⇄</button>
+    <span class="dims">${fmt(sh.w)} × ${fmt(sh.h)} mm</span>
+    <span class="spacer"></span>
+    <button data-act="arrange" ${d} title="Auto-arranger bare dette arket"${empty ? ' disabled' : ''}>▦</button>
+    <button data-act="print" ${d} title="Skriv ut bare dette arket"${empty ? ' disabled' : ''}>🖨 Skriv ut</button>
+    <button data-act="pdf" ${d} title="PDF av bare dette arket"${empty ? ' disabled' : ''}>⬇ PDF</button>
+    ${empty ? `<button data-act="remove" ${d} title="Fjern arket">✕</button>` : ''}`;
+}
+
 function render() {
   const z = state.zoom;
-  const { w: W, h: H, margin: m } = state.sheet;
-  const n = usedPages() + (drag && drag.mode === 'move' && drag.moved ? 1 : 0);
+  const real = pageCount();
+  const n = real + (drag && drag.mode === 'move' && drag.moved ? 1 : 0);
 
   while (pageEls.length < n) {
     const el = document.createElement('div');
     el.className = 'page';
-    el.innerHTML = '<div class="margin"></div><div class="page-label"></div>';
-    pagesEl.appendChild(el);
+    el.innerHTML = '<div class="margin"></div><div class="page-head"></div>';
+    pagesEl.insertBefore(el, addPageEl);
     pageEls.push(el);
   }
   while (pageEls.length > n) pageEls.pop().remove();
 
-  const realPages = usedPages();
   pageEls.forEach((el, i) => {
-    el.style.width = W * z + 'px';
-    el.style.height = H * z + 'px';
+    const sh = sheetOf(i);
+    const m = sh.margin;
+    el.style.width = sh.w * z + 'px';
+    el.style.height = sh.h * z + 'px';
     Object.assign(el.firstChild.style, { left: m * z + 'px', top: m * z + 'px', right: m * z + 'px', bottom: m * z + 'px' });
-    el.children[1].textContent = i < realPages ? `Ark ${i + 1} av ${realPages} · ${fmt(W)} × ${fmt(H)} mm` : '';
-    el.classList.toggle('empty', !state.items.length);
-    el.classList.toggle('ghost', i >= realPages);
+    const ghost = i >= real;
+    const head = ghost ? '' : pageHeadHtml(i);
+    if (el.children[1]._html !== head) {
+      el.children[1].innerHTML = head;
+      el.children[1]._html = head;
+    }
+    el.classList.toggle('empty', !ghost && !pageHasItems(i));
+    el.classList.toggle('ghost', ghost);
   });
 
   const alive = new Set();
@@ -337,7 +410,7 @@ function updateStatus() {
   const n = state.items.length;
   const problems = state.items.filter(hasProblem).length;
   $('status').textContent = n
-    ? `${n} bilde${n === 1 ? '' : 'r'} · ${usedPages()} ark${problems ? ` · ⚠ ${problems}` : ''}`
+    ? `${n} bilde${n === 1 ? '' : 'r'} · ${pageCount()} ark${problems ? ` · ⚠ ${problems}` : ''}`
     : '';
   $('zoomLabel').textContent = Math.round((state.zoom / (96 / 25.4)) * 100) + ' %';
 }
@@ -396,7 +469,13 @@ function setZoom(z) {
 }
 function zoomFit() {
   const c = pagesEl.getBoundingClientRect();
-  state.zoom = clamp(Math.min((c.width - 90) / state.sheet.w, (c.height - 90) / state.sheet.h), 0.3, 15);
+  let w = 0, h = 0;
+  for (let i = 0; i < pageCount(); i++) {
+    const s = sheetOf(i);
+    w = Math.max(w, s.w);
+    h = Math.max(h, s.h);
+  }
+  state.zoom = clamp(Math.min((c.width - 90) / w, (c.height - 130) / h), 0.3, 15);
   render();
 }
 
@@ -495,12 +574,6 @@ function deleteSel() {
   render();
 }
 
-// Remove empty pages in the middle of the document.
-function compactPages() {
-  const used = [...new Set(state.items.map((i) => i.page))].sort((a, b) => a - b);
-  state.items.forEach((i) => { i.page = used.indexOf(i.page); });
-}
-
 function setSelSize(w, h) {
   const it = sel();
   if (!it) return;
@@ -521,7 +594,55 @@ function applySizeToAll() {
     o.w = landscape ? long : short;
     o.h = landscape ? short : long;
   }
-  autoArrange(false);
+  autoArrange(null, false);
+}
+
+/* ---------------- Sheet actions ---------------- */
+
+function setPageSize(page, value) {
+  const cur = sheetOf(page);
+  let w, h;
+  if (value === 'custom') return;
+  if (value === '') {
+    pushHistory();
+    state.pages[page] = pageHasItems(page) ? null : {};
+    return render();
+  }
+  if (value === 'ask') {
+    const answer = prompt('Arkstørrelse i mm (bredde x høyde):', `${fmt(cur.w)} x ${fmt(cur.h)}`);
+    const m = answer && answer.replace(/,/g, '.').match(/([\d.]+)\s*[x×*]\s*([\d.]+)/i);
+    if (!m) { pageEls[page].children[1]._html = null; return render(); }
+    [w, h] = [+m[1], +m[2]];
+  } else {
+    const p = PAPERS.find((q) => q[0] === value);
+    [w, h] = orient(p[1], p[2], cur.w > cur.h);
+  }
+  pushHistory();
+  state.pages[page] = { w: clamp(w, 20, 5000), h: clamp(h, 20, 5000) };
+  render();
+}
+
+function rotatePage(page) {
+  const cur = sheetOf(page);
+  pushHistory();
+  state.pages[page] = { w: cur.h, h: cur.w };
+  render();
+}
+
+function addPage() {
+  pushHistory();
+  const page = pageCount();
+  state.pages[page] = {};
+  render();
+  pageEls[page]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+
+function removePage(page) {
+  if (pageHasItems(page)) return;
+  pushHistory();
+  state.pages[page] = null;
+  compactPages();
+  render();
 }
 
 /* ---------------- Printing ---------------- */
@@ -531,7 +652,7 @@ function pagesWithItems() {
 }
 
 function renderPageCanvas(page, dpi) {
-  const { w: W, h: H, cutLines } = state.sheet;
+  const { w: W, h: H, cutLines } = sheetOf(page);
   const k = dpi / 25.4;
   const c = document.createElement('canvas');
   c.width = Math.round(W * k);
@@ -563,22 +684,28 @@ function renderPageCanvas(page, dpi) {
 
 const nextFrame = () => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
 
-async function doPrint() {
-  if (!state.items.length) return toast('Legg til bilder først');
+// Each sheet gets its own named @page so sheets of different sizes can share one job.
+async function doPrint(pages = pagesWithItems()) {
+  pages = pages.filter(pageHasItems);
+  if (!pages.length) return toast('Legg til bilder først');
   const root = $('print-root');
   for (const img of root.querySelectorAll('img')) URL.revokeObjectURL(img.src);
   root.innerHTML = '';
-  const { w: W, h: H } = state.sheet;
-  $('pageStyle').textContent = `@page { size: ${W}mm ${H}mm; margin: 0; } .pp { width: ${W}mm; height: ${H}mm; }`;
-  const pages = pagesWithItems();
+  const first = sheetOf(pages[0]);
+  let css = `@page { size: ${first.w}mm ${first.h}mm; margin: 0; }\n`;
   for (const [i, p] of pages.entries()) {
-    toast(`Klargjør ark ${i + 1} av ${pages.length} …`, 0);
+    const { w, h } = sheetOf(p);
+    css += `@page pm${i} { size: ${w}mm ${h}mm; margin: 0; } .pp${i} { page: pm${i}; width: ${w}mm; height: ${h}mm; }\n`;
+  }
+  $('pageStyle').textContent = css;
+  for (const [i, p] of pages.entries()) {
+    toast(`Klargjør ark ${p + 1} (${i + 1} av ${pages.length}) …`, 0);
     await nextFrame();
     const c = renderPageCanvas(p, state.dpi);
     const blob = await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.95));
     const img = await loadImage(URL.createObjectURL(blob));
     const d = document.createElement('div');
-    d.className = 'pp';
+    d.className = `pp pp${i}`;
     d.appendChild(img);
     root.appendChild(d);
   }
@@ -598,23 +725,24 @@ function loadJsPdf() {
   return jsPdfPromise;
 }
 
-async function doPdf() {
-  if (!state.items.length) return toast('Legg til bilder først');
+async function doPdf(pages = pagesWithItems()) {
+  pages = pages.filter(pageHasItems);
+  if (!pages.length) return toast('Legg til bilder først');
   try {
     toast('Laster PDF-bibliotek …', 0);
     await loadJsPdf();
-    const { w: W, h: H } = state.sheet;
-    const orientation = W > H ? 'landscape' : 'portrait';
-    const pdf = new window.jspdf.jsPDF({ unit: 'mm', format: [W, H], orientation, compress: true });
-    const pages = pagesWithItems();
+    const orientation = (s) => (s.w > s.h ? 'landscape' : 'portrait');
+    const first = sheetOf(pages[0]);
+    const pdf = new window.jspdf.jsPDF({ unit: 'mm', format: [first.w, first.h], orientation: orientation(first), compress: true });
     for (const [i, p] of pages.entries()) {
-      toast(`Lager PDF: ark ${i + 1} av ${pages.length} …`, 0);
+      toast(`Lager PDF: ark ${p + 1} (${i + 1} av ${pages.length}) …`, 0);
       await nextFrame();
-      if (i > 0) pdf.addPage([W, H], orientation);
+      const s = sheetOf(p);
+      if (i > 0) pdf.addPage([s.w, s.h], orientation(s));
       const c = renderPageCanvas(p, state.dpi);
-      pdf.addImage(c.toDataURL('image/jpeg', 0.92), 'JPEG', 0, 0, W, H, undefined, 'FAST');
+      pdf.addImage(c.toDataURL('image/jpeg', 0.92), 'JPEG', 0, 0, s.w, s.h, undefined, 'FAST');
     }
-    pdf.save('print.pdf');
+    pdf.save(pages.length === 1 ? `ark-${pages[0] + 1}.pdf` : 'print.pdf');
     toast('PDF lastet ned');
   } catch (err) {
     toast(err.message || 'Noe gikk galt', 4000);
@@ -635,7 +763,7 @@ function pageIndexAt(clientY) {
 
 function snapPos(it, x, y, page) {
   const th = 8 / state.zoom;
-  const p = printable(), g = state.sheet.gap;
+  const p = printable(page), g = state.sheet.gap;
   const xs = [p.x0, p.x1 - it.w], ys = [p.y0, p.y1 - it.h];
   for (const o of state.items) {
     if (o === it || o.page !== page) continue;
@@ -650,8 +778,14 @@ function snapPos(it, x, y, page) {
   return { x: pick(x, xs), y: pick(y, ys) };
 }
 
+function clampToSheet(it) {
+  const s = sheetOf(it.page);
+  it.x = clamp(it.x, 0, Math.max(0, s.w - it.w));
+  it.y = clamp(it.y, 0, Math.max(0, s.h - it.h));
+}
+
 pagesEl.addEventListener('pointerdown', (e) => {
-  if (e.button !== 0) return;
+  if (e.button !== 0 || e.target.closest('.page-head, #addPage')) return;
   const el = e.target.closest('.item');
   if (!el) {
     if (state.selected !== null) { state.selected = null; state.cropMode = false; render(); }
@@ -691,9 +825,8 @@ window.addEventListener('pointermove', (e) => {
     let x = (e.clientX - pr.left) / z - drag.ox;
     let y = (e.clientY - pr.top) / z - drag.oy;
     if (!e.altKey) ({ x, y } = snapPos(it, x, y, page));
-    it.x = clamp(x, 0, Math.max(0, state.sheet.w - it.w));
-    it.y = clamp(y, 0, Math.max(0, state.sheet.h - it.h));
-    it.page = page;
+    Object.assign(it, { x, y, page });
+    clampToSheet(it);
   }
   render();
 });
@@ -711,6 +844,25 @@ pagesEl.addEventListener('dblclick', (e) => {
   state.selected = +el.dataset.id;
   state.cropMode = !state.cropMode;
   render();
+});
+
+pagesEl.addEventListener('change', (e) => {
+  const t = e.target.closest('[data-act="size"]');
+  if (t) setPageSize(+t.dataset.page, t.value);
+});
+
+pagesEl.addEventListener('click', (e) => {
+  if (e.target.closest('#addPage')) return addPage();
+  const b = e.target.closest('button[data-act]');
+  if (!b) return;
+  const page = +b.dataset.page;
+  switch (b.dataset.act) {
+    case 'rotate': return rotatePage(page);
+    case 'arrange': return autoArrange(page);
+    case 'print': return doPrint([page]);
+    case 'pdf': return doPdf([page]);
+    case 'remove': return removePage(page);
+  }
 });
 
 let lastWheel = 0;
@@ -753,8 +905,7 @@ document.addEventListener('keydown', (e) => {
     if (key === 'arrowright') it.x += step;
     if (key === 'arrowup') it.y -= step;
     if (key === 'arrowdown') it.y += step;
-    it.x = clamp(it.x, 0, Math.max(0, state.sheet.w - it.w));
-    it.y = clamp(it.y, 0, Math.max(0, state.sheet.h - it.h));
+    clampToSheet(it);
     render();
   }
 });
@@ -831,6 +982,7 @@ function bindPanel() {
     if (!state.items.length || !confirm('Fjerne alle bildene?')) return;
     pushHistory();
     state.items = [];
+    state.pages = [];
     state.selected = null;
     state.cropMode = false;
     render();
@@ -865,8 +1017,8 @@ function bindPanel() {
   $('selDelete').onclick = deleteSel;
 
   $('dpi').onchange = (e) => { state.dpi = +e.target.value; saveSettings(); };
-  $('printBtn').onclick = doPrint;
-  $('pdfBtn').onclick = doPdf;
+  $('printBtn').onclick = () => doPrint();
+  $('pdfBtn').onclick = () => doPdf();
   $('zoomIn').onclick = () => setZoom(state.zoom * 1.25);
   $('zoomOut').onclick = () => setZoom(state.zoom / 1.25);
   $('zoomFit').onclick = zoomFit;
