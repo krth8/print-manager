@@ -35,6 +35,15 @@ På mobil ligger fanene i en skuff nederst:
 
 Alt kjører lokalt i nettleseren, og bildene lastes ikke opp noe sted.
 
+## App (PWA)
+
+Print Manager kan installeres som app og virker uten nett etter første besøk.
+
+- **Chrome / Edge / Android:** trykk «Installer Print Manager» under Ark, eller bruk installer-ikonet i adressefeltet.
+- **iPhone / iPad:** Del → «Legg til på Hjem-skjerm».
+- **Android:** når appen er installert, kan du dele bilder fra galleriet rett til Media.
+- **Desktop:** når appen er installert, kan du høyreklikke et bilde og velge «Åpne med» Print Manager.
+
 ## Utskrift
 
 Velg **faktisk størrelse / 100 % skalering** og samme papirformat i utskriftsdialogen, ellers blir målene feil.
