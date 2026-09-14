@@ -2,7 +2,8 @@
 <html lang="no">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#ffffff">
 <title>Print Manager</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🖨️</text></svg>">
 <link rel="stylesheet" href="style.css">
@@ -11,92 +12,166 @@
 <body>
 <div id="app">
   <aside id="panel">
+    <button class="drawer-handle" id="drawerHandle" aria-label="Åpne / lukk panel"><span></span></button>
     <header>
       <h1>Print Manager</h1>
       <span id="status"></span>
     </header>
 
-    <section>
-      <h2>Standard ark</h2>
-      <p class="hint">Gjelder alle ark. Hvert ark kan få egen størrelse i linjen over arket.</p>
-      <label>Format <select id="paperPreset"></select></label>
-      <div class="row">
-        <label>Bredde (mm)<input type="number" id="paperW" min="20" step="0.1"></label>
-        <label>Høyde (mm)<input type="number" id="paperH" min="20" step="0.1"></label>
-        <button id="paperRotate" title="Stående / liggende">⇄</button>
-      </div>
-      <div class="row">
-        <label>Marg (mm)<input type="number" id="margin" min="0" step="0.5"></label>
-        <label>Avstand (mm)<input type="number" id="gap" min="0" step="0.5"></label>
-      </div>
-      <label class="check"><input type="checkbox" id="cutLines"> Tynne skjærelinjer rundt bildene</label>
-    </section>
+    <nav class="tabs" role="tablist">
+      <button class="tab" data-tab="media" role="tab"><span class="ico">🖼️</span><span>Media</span><em id="mediaCount"></em></button>
+      <button class="tab" data-tab="sheets" role="tab"><span class="ico">📄</span><span>Ark</span></button>
+      <button class="tab" data-tab="settings" role="tab"><span class="ico">⚙️</span><span>Innstillinger</span></button>
+    </nav>
 
-    <section>
-      <h2>Bilder</h2>
-      <button class="primary" id="addBtn">+ Legg til bilder</button>
-      <input type="file" id="fileInput" accept="image/*" multiple hidden>
-      <label>Standardstørrelse for nye bilder <select id="defaultSize"></select></label>
-      <div class="row">
-        <label>Bredde (mm)<input type="number" id="defW" min="5" step="0.5"></label>
-        <label>Høyde (mm)<input type="number" id="defH" min="5" step="0.5"></label>
-      </div>
-      <div class="btns">
-        <button id="arrangeBtn">▦ Auto-arranger</button>
-        <button id="clearBtn" class="danger">Fjern alle</button>
-      </div>
-      <label class="check"><input type="checkbox" id="allowRotate"> Tillat rotering for bedre plass</label>
-    </section>
+    <div class="tab-body">
+      <!-- ============ MEDIA ============ -->
+      <div class="tab-panel" data-panel="media">
+        <section>
+          <div id="dropzone" class="dropzone">
+            <div class="dz-icon">⬆</div>
+            <b class="desk">Dra bilder hit</b>
+            <button class="primary" id="addBtn">Velg bilder</button>
+            <input type="file" id="fileInput" accept="image/*" multiple hidden>
+          </div>
+          <p class="hint desk">Bilder du slipper her havner bare i Media. Slipper du dem rett på arkene, plasseres de automatisk.</p>
+        </section>
 
-    <section id="selPanel" hidden>
-      <h2>Valgt bilde</h2>
-      <div id="selName" class="muted"></div>
-      <span id="selDpi" class="badge"></span>
-      <label>Størrelse <select id="selSize"></select></label>
-      <div class="row">
-        <label>Bredde (mm)<input type="number" id="selW" min="5" step="0.5"></label>
-        <label>Høyde (mm)<input type="number" id="selH" min="5" step="0.5"></label>
-        <button id="selSwap" title="Bytt mellom stående og liggende ramme">⇄</button>
-      </div>
-      <label>Zoom i utsnitt <input type="range" id="selZoom" min="1" max="5" step="0.01"></label>
-      <div class="btns">
-        <button id="selCrop" title="Dobbeltklikk bildet eller trykk Enter">✂ Beskjær</button>
-        <button id="selRotate" title="R">↻ Roter</button>
-        <button id="selResetCrop">Nullstill</button>
-      </div>
-      <div class="btns">
-        <button id="selDup" title="Ctrl+D">Dupliser</button>
-        <button id="selFill" title="Fyll resten av arket med kopier">Fyll arket</button>
-      </div>
-      <div class="btns">
-        <button id="selApplyAll">Størrelse på alle</button>
-        <button id="selDelete" class="danger" title="Delete">Slett</button>
-      </div>
-    </section>
+        <section>
+          <div class="section-head">
+            <h2>Bilder</h2>
+            <button id="placeUnusedBtn" class="small">Plasser alle ubrukte</button>
+          </div>
+          <div id="mediaGrid" class="media-grid"></div>
+          <p id="mediaEmpty" class="hint">Ingen bilder ennå.</p>
+          <p class="hint">
+            <span class="desk">Dra et bilde ut på et ark, eller trykk + for å plassere det automatisk.</span>
+            <span class="mob">Hold inne på et bilde og dra det ut på et ark, eller trykk + for å plassere det automatisk.</span>
+            Merket viser hvor mange ganger bildet er plassert.
+          </p>
+        </section>
 
-    <section>
-      <h2>Utskrift</h2>
-      <label>Oppløsning
-        <select id="dpi">
-          <option value="150">150 DPI (rask)</option>
-          <option value="300">300 DPI (anbefalt)</option>
-          <option value="600">600 DPI</option>
-        </select>
-      </label>
-      <div class="btns">
-        <button class="primary" id="printBtn">🖨 Skriv ut alle</button>
-        <button id="pdfBtn">⬇ PDF av alle</button>
+        <section>
+          <label>Størrelse når bilder plasseres <select id="defaultSize"></select></label>
+          <div class="row">
+            <label>Bredde (mm)<input type="number" id="defW" min="5" step="0.5"></label>
+            <label>Høyde (mm)<input type="number" id="defH" min="5" step="0.5"></label>
+          </div>
+        </section>
       </div>
-      <p class="hint">Vil du ha én jobb per ark, bruk knappene over hvert ark.</p>
-      <p class="hint">Velg <b>Faktisk størrelse / skalering 100 %</b> og riktig papirformat i utskriftsdialogen.</p>
-    </section>
 
-    <footer class="hint">
-      Dra bilder inn eller lim inn (Ctrl+V) · Klikk og dra for å flytte (Alt = uten snapping) ·
-      Dobbeltklikk for å beskjære: dra for å flytte utsnittet, scroll for å zoome ·
-      Piltaster flytter (Shift = 10 mm) · R roterer · Ctrl+D dupliserer · Del sletter · Ctrl+Z / Ctrl+Y angre / gjør om ·
-      Ctrl+scroll zoomer visningen
-    </footer>
+      <!-- ============ ARK ============ -->
+      <div class="tab-panel" data-panel="sheets" hidden>
+        <section>
+          <h2>Standard ark</h2>
+          <label>Format <select id="paperPreset"></select></label>
+          <div class="row">
+            <label>Bredde (mm)<input type="number" id="paperW" min="20" step="0.1"></label>
+            <label>Høyde (mm)<input type="number" id="paperH" min="20" step="0.1"></label>
+            <button id="paperRotate" title="Stående / liggende">⇄</button>
+          </div>
+          <div class="row">
+            <label>Marg (mm)<input type="number" id="margin" min="0" step="0.5"></label>
+            <label>Avstand (mm)<input type="number" id="gap" min="0" step="0.5"></label>
+          </div>
+          <label class="check"><input type="checkbox" id="cutLines"> Tynne skjærelinjer rundt bildene</label>
+          <p class="hint">Hvert ark kan få egen størrelse i linjen over arket.</p>
+        </section>
+
+        <section>
+          <h2>Ark i prosjektet</h2>
+          <div id="sheetList" class="sheet-list"></div>
+          <div class="btns">
+            <button id="addPageBtn">+ Nytt ark</button>
+            <button id="arrangeBtn">▦ Auto-arranger alle</button>
+          </div>
+          <label class="check"><input type="checkbox" id="allowRotate"> Tillat rotering for bedre plass</label>
+        </section>
+
+        <section>
+          <h2>Utskrift</h2>
+          <label>Oppløsning
+            <select id="dpi">
+              <option value="150">150 DPI (rask)</option>
+              <option value="300">300 DPI (anbefalt)</option>
+              <option value="600">600 DPI</option>
+            </select>
+          </label>
+          <div class="btns">
+            <button class="primary" id="printBtn">🖨 Skriv ut alle</button>
+            <button id="pdfBtn">⬇ PDF av alle</button>
+          </div>
+          <p class="hint">Vil du ha én jobb per ark, bruk knappene på hvert ark. Velg <b>Faktisk størrelse / 100 %</b> i utskriftsdialogen.</p>
+        </section>
+
+        <section>
+          <button id="newProjectBtn" class="danger">Nytt prosjekt</button>
+        </section>
+
+        <details class="shortcuts desk">
+          <summary>Hurtigtaster</summary>
+          <p class="hint">
+            Dra for å flytte (Alt = uten snapping) · Dobbeltklikk for å beskjære, dra og scroll for utsnitt ·
+            Piltaster flytter (Shift = 10 mm) · R roterer · Ctrl+D dupliserer · Del sletter ·
+            Ctrl+Z / Ctrl+Y angre / gjør om · Ctrl+scroll zoomer · Ctrl+V limer inn bilder
+          </p>
+        </details>
+      </div>
+
+      <!-- ============ INNSTILLINGER ============ -->
+      <div class="tab-panel" data-panel="settings" hidden>
+        <div id="selEmpty" class="empty-state">
+          <div class="big">👆</div>
+          <p>Trykk på et bilde på arket for å endre størrelse, utsnitt og plassering.</p>
+        </div>
+
+        <div id="selPanel" hidden>
+          <section>
+            <div class="sel-head">
+              <img id="selThumb" alt="">
+              <div>
+                <div id="selName"></div>
+                <span id="selDpi" class="badge"></span>
+              </div>
+            </div>
+          </section>
+
+          <section>
+            <h2>Størrelse</h2>
+            <select id="selSize"></select>
+            <div class="row">
+              <label>Bredde (mm)<input type="number" id="selW" min="5" step="0.5"></label>
+              <label>Høyde (mm)<input type="number" id="selH" min="5" step="0.5"></label>
+              <button id="selSwap" title="Bytt mellom stående og liggende ramme">⇄</button>
+            </div>
+          </section>
+
+          <section>
+            <h2>Utsnitt</h2>
+            <label>Zoom <input type="range" id="selZoom" min="1" max="5" step="0.01"></label>
+            <div class="btns">
+              <button id="selCrop">✂ Beskjær</button>
+              <button id="selRotate" title="R">↻ Roter</button>
+              <button id="selResetCrop">Nullstill</button>
+            </div>
+            <p class="hint">I beskjæringsmodus drar du i bildet for å flytte utsnittet<span class="desk"> og scroller for å zoome</span>.</p>
+          </section>
+
+          <section>
+            <h2>Plassering</h2>
+            <label>Ark <select id="selPage"></select></label>
+            <div class="btns">
+              <button id="selDup" title="Ctrl+D">Dupliser</button>
+              <button id="selFill" title="Fyll resten av arket med kopier">Fyll arket</button>
+            </div>
+            <div class="btns">
+              <button id="selApplyAll">Størrelse på alle</button>
+              <button id="selDelete" class="danger" title="Delete">Fjern fra ark</button>
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>
   </aside>
 
   <main id="workspace">
@@ -109,7 +184,25 @@
   </main>
 </div>
 
-<div id="dropOverlay" hidden><div>Slipp bildene for å legge dem til</div></div>
+<dialog id="startDialog">
+  <form method="dialog">
+    <h2>Nytt prosjekt</h2>
+    <p>Hvilken arkstørrelse skal være standard?</p>
+    <div id="startPresets" class="preset-grid"></div>
+    <div class="row">
+      <label>Bredde (mm)<input type="number" id="startW" min="20" step="0.1"></label>
+      <label>Høyde (mm)<input type="number" id="startH" min="20" step="0.1"></label>
+    </div>
+    <div class="seg">
+      <button type="button" data-orient="portrait">▯ Stående</button>
+      <button type="button" data-orient="landscape">▭ Liggende</button>
+    </div>
+    <p class="hint">Du kan endre dette senere under Ark, og hvert ark kan få sin egen størrelse.</p>
+    <div class="dialog-actions"><button class="primary" value="ok">Start</button></div>
+  </form>
+</dialog>
+
+<div id="dragGhost" hidden><img alt=""></div>
 <div id="toast"></div>
 <div id="print-root"></div>
 

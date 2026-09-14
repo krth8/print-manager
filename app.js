@@ -4,6 +4,9 @@ const $ = (id) => document.getElementById(id);
 const EPS = 0.01;
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const fmt = (v) => Math.round(v * 10) / 10;
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+const isMobile = () => matchMedia('(max-width: 760px)').matches;
 
 const PAPERS = [
   ['A4', 210, 297], ['A3', 297, 420], ['A5', 148, 210], ['A6', 105, 148], ['Letter', 215.9, 279.4],
@@ -19,17 +22,20 @@ const SIZES = [
 const state = {
   sheet: { w: 210, h: 297, margin: 5, gap: 2, cutLines: false }, // default for every sheet
   pages: [],     // per sheet: null = default and removed when empty, {} = kept, {w, h} = own size
+  media: [],     // image library, in import order
   allowRotate: true,
   defaultSize: { w: 100, h: 150 },
   dpi: 300,
-  items: [],     // { id, src, x, y, w, h, page, rot, zoom, cx, cy }  (mm)
+  items: [],     // placed photos: { id, src, x, y, w, h, page, rot, zoom, cx, cy }  (mm)
   selected: null,
   cropMode: false,
   zoom: 2,       // px per mm
+  tab: 'media',
 };
-const images = new Map(); // src -> { img, url, name, w, h }
+const images = new Map(); // src -> { img, url, preview, thumb, name, w, h }
 let nextId = 1;
-let drag = null;
+let drag = null;   // moving / cropping a placed photo
+let mdrag = null;  // dragging a photo out of the media library
 
 /* ---------------- Settings ---------------- */
 
@@ -54,7 +60,7 @@ function saveSettings() {
 /* ---------------- History ---------------- */
 
 const undoStack = [], redoStack = [];
-const snapshot = () => JSON.stringify({ items: state.items, sheet: state.sheet, pages: state.pages });
+const snapshot = () => JSON.stringify({ items: state.items, sheet: state.sheet, pages: state.pages, media: state.media });
 function pushHistory() {
   undoStack.push(snapshot());
   if (undoStack.length > 100) undoStack.shift();
@@ -65,6 +71,7 @@ function restore(s) {
   state.items = d.items;
   state.sheet = d.sheet;
   state.pages = d.pages || [];
+  state.media = d.media || [];
   if (!sel()) { state.selected = null; state.cropMode = false; }
   syncSheetInputs();
   render();
@@ -101,9 +108,17 @@ function compactPages() {
   state.pages = pages;
 }
 
+function matchPreset(list, w, h) {
+  const hit = list.find(([, a, b]) => a && ((Math.abs(a - w) < 0.05 && Math.abs(b - h) < 0.05) || (Math.abs(a - h) < 0.05 && Math.abs(b - w) < 0.05)));
+  return hit ? hit[0] : 'Egendefinert';
+}
 function sizeName(w, h) {
   const name = matchPreset(PAPERS, w, h);
   return name === 'Egendefinert' ? `${fmt(w)}×${fmt(h)} mm` : name;
+}
+function orient(presetW, presetH, landscape) {
+  const long = Math.max(presetW, presetH), short = Math.min(presetW, presetH);
+  return landscape ? [long, short] : [short, long];
 }
 
 /* ---------------- Geometry ---------------- */
@@ -177,6 +192,13 @@ function placeItem(it) {
   const page = state.items.length ? n : 0;
   const p = printable(page);
   Object.assign(it, { x: p.x0, y: p.y0, page });
+}
+
+function makeItem(src) {
+  const im = images.get(src);
+  const d = state.defaultSize;
+  const [w, h] = orient(d.w, d.h, im.w > im.h);
+  return { id: nextId++, src, x: 0, y: 0, page: 0, rot: 0, zoom: 1, cx: 0, cy: 0, w, h };
 }
 
 /* ---------------- Auto arrange (MaxRects) ---------------- */
@@ -303,6 +325,18 @@ function autoArrange(scopePage = null, withHistory = true) {
   render();
 }
 
+/* ---------------- Tabs & drawer ---------------- */
+
+function setTab(tab, openDrawer = false) {
+  state.tab = tab;
+  document.querySelectorAll('.tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
+  document.querySelectorAll('.tab-panel').forEach((p) => { p.hidden = p.dataset.panel !== tab; });
+  if (openDrawer) setDrawer(true);
+}
+function setDrawer(open) {
+  $('panel').classList.toggle('open', open);
+}
+
 /* ---------------- Rendering ---------------- */
 
 const pagesEl = $('pages');
@@ -323,21 +357,23 @@ function pageHeadHtml(i) {
   opts += '<option value="ask">Egendefinert…</option>';
   const empty = !pageHasItems(i);
   const d = `data-page="${i}"`;
+  const dis = empty ? ' disabled' : '';
   return `<b>Ark ${i + 1}</b>
     <select data-act="size" ${d} title="Arkstørrelse for dette arket">${opts}</select>
     <button data-act="rotate" ${d} title="Stående / liggende">⇄</button>
     <span class="dims">${fmt(sh.w)} × ${fmt(sh.h)} mm</span>
     <span class="spacer"></span>
-    <button data-act="arrange" ${d} title="Auto-arranger bare dette arket"${empty ? ' disabled' : ''}>▦</button>
-    <button data-act="print" ${d} title="Skriv ut bare dette arket"${empty ? ' disabled' : ''}>🖨 Skriv ut</button>
-    <button data-act="pdf" ${d} title="PDF av bare dette arket"${empty ? ' disabled' : ''}>⬇ PDF</button>
+    <button data-act="arrange" ${d} title="Auto-arranger bare dette arket"${dis}>▦</button>
+    <button data-act="print" ${d} title="Skriv ut bare dette arket"${dis}>🖨<span class="lbl"> Skriv ut</span></button>
+    <button data-act="pdf" ${d} title="PDF av bare dette arket"${dis}>⬇<span class="lbl"> PDF</span></button>
     ${empty ? `<button data-act="remove" ${d} title="Fjern arket">✕</button>` : ''}`;
 }
 
 function render() {
   const z = state.zoom;
   const real = pageCount();
-  const n = real + (drag && drag.mode === 'move' && drag.moved ? 1 : 0);
+  const ghostPage = (drag && drag.mode === 'move' && drag.moved) || (mdrag && mdrag.started);
+  const n = real + (ghostPage ? 1 : 0);
 
   while (pageEls.length < n) {
     const el = document.createElement('div');
@@ -375,7 +411,7 @@ function render() {
       const img = document.createElement('img');
       img.draggable = false;
       img.alt = '';
-      img.src = images.get(it.src).url;
+      img.src = images.get(it.src).preview;
       const warn = document.createElement('div');
       warn.className = 'warn';
       el.append(img, warn);
@@ -401,16 +437,70 @@ function render() {
     if (!alive.has(id)) { el.remove(); itemEls.delete(id); }
   }
 
+  renderMedia();
+  renderSheetList();
   updatePanel();
   updateStatus();
   saveSettings();
+}
+
+function placementCounts() {
+  const counts = new Map();
+  for (const it of state.items) counts.set(it.src, (counts.get(it.src) || 0) + 1);
+  return counts;
+}
+
+let mediaKey = '';
+function renderMedia() {
+  const counts = placementCounts();
+  const current = sel()?.src;
+  const key = state.media.map((s) => `${s}:${counts.get(s) || 0}`).join('|') + '#' + current;
+  if (key === mediaKey) return;
+  mediaKey = key;
+  $('mediaGrid').innerHTML = state.media.map((src) => {
+    const im = images.get(src);
+    const c = counts.get(src) || 0;
+    const badge = c
+      ? `<span class="count${c > 1 ? ' multi' : ''}" title="Plassert ${c} ${c === 1 ? 'gang' : 'ganger'}">${c > 1 ? '×' + c : '✓'}</span>`
+      : '';
+    return `<div class="thumb${src === current ? ' current' : ''}" data-src="${src}" title="${esc(im.name)}">
+      <img src="${im.thumb}" alt="" draggable="false">${badge}
+      <button class="t-del" data-media="remove" title="Fjern fra Media">✕</button>
+      <button class="t-place" data-media="place" title="Plasser automatisk">+</button>
+      <span class="t-name">${esc(im.name)}</span>
+    </div>`;
+  }).join('');
+  $('mediaEmpty').hidden = state.media.length > 0;
+  $('mediaCount').textContent = state.media.length || '';
+  $('placeUnusedBtn').disabled = !state.media.some((s) => !counts.has(s));
+}
+
+let sheetListKey = '';
+function renderSheetList() {
+  const rows = [];
+  for (let i = 0; i < pageCount(); i++) {
+    const n = state.items.filter((it) => it.page === i).length;
+    const sh = sheetOf(i);
+    const dis = n ? '' : ' disabled';
+    rows.push(`<div class="sheet-row">
+      <div><b>Ark ${i + 1}</b><span class="muted">${sizeName(sh.w, sh.h)} · ${plural(n, 'bilde', 'bilder')}</span></div>
+      <button data-act="goto" data-page="${i}" title="Vis arket">Vis</button>
+      <button data-act="print" data-page="${i}" title="Skriv ut dette arket"${dis}>🖨</button>
+      <button data-act="pdf" data-page="${i}" title="PDF av dette arket"${dis}>⬇</button>
+    </div>`);
+  }
+  const html = rows.join('');
+  if (html !== sheetListKey) {
+    $('sheetList').innerHTML = html;
+    sheetListKey = html;
+  }
 }
 
 function updateStatus() {
   const n = state.items.length;
   const problems = state.items.filter(hasProblem).length;
   $('status').textContent = n
-    ? `${n} bilde${n === 1 ? '' : 'r'} · ${pageCount()} ark${problems ? ` · ⚠ ${problems}` : ''}`
+    ? `${plural(n, 'bilde', 'bilder')} på ${pageCount()} ark${problems ? ` · ⚠ ${problems}` : ''}`
     : '';
   $('zoomLabel').textContent = Math.round((state.zoom / (96 / 25.4)) * 100) + ' %';
 }
@@ -420,17 +510,15 @@ function setValue(id, v) {
   if (document.activeElement !== el) el.value = v;
 }
 
-function matchPreset(list, w, h) {
-  const hit = list.find(([, a, b]) => a && ((Math.abs(a - w) < 0.05 && Math.abs(b - h) < 0.05) || (Math.abs(a - h) < 0.05 && Math.abs(b - w) < 0.05)));
-  return hit ? hit[0] : 'Egendefinert';
-}
-
+let selPageKey = '';
 function updatePanel() {
   const it = sel();
   $('selPanel').hidden = !it;
+  $('selEmpty').hidden = !!it;
   if (!it) return;
   const im = images.get(it.src);
   const g = cropGeom(it);
+  $('selThumb').src = im.thumb;
   $('selName').textContent = `${im.name} · ${im.w}×${im.h} px`;
   const dpi = Math.round(g.dpi);
   const badge = $('selDpi');
@@ -441,6 +529,18 @@ function updatePanel() {
   $('selSize').value = matchPreset(SIZES, it.w, it.h);
   setValue('selZoom', it.zoom);
   $('selCrop').classList.toggle('active', state.cropMode);
+
+  let opts = '';
+  for (let i = 0; i < pageCount(); i++) {
+    const sh = sheetOf(i);
+    opts += `<option value="${i}">Ark ${i + 1} (${sizeName(sh.w, sh.h)})</option>`;
+  }
+  opts += '<option value="new">+ Nytt ark</option>';
+  if (opts !== selPageKey) {
+    $('selPage').innerHTML = opts;
+    selPageKey = opts;
+  }
+  $('selPage').value = String(it.page);
 }
 
 function syncSheetInputs() {
@@ -475,7 +575,8 @@ function zoomFit() {
     w = Math.max(w, s.w);
     h = Math.max(h, s.h);
   }
-  state.zoom = clamp(Math.min((c.width - 90) / w, (c.height - 130) / h), 0.3, 15);
+  const [padX, padY] = isMobile() ? [30, 220] : [90, 130];
+  state.zoom = clamp(Math.min((c.width - padX) / w, (c.height - padY) / h), 0.3, 15);
   render();
 }
 
@@ -488,7 +589,7 @@ function toast(msg, ms = 2500) {
   if (ms) toastTimer = setTimeout(() => t.classList.remove('show'), ms);
 }
 
-/* ---------------- Adding images ---------------- */
+/* ---------------- Media library ---------------- */
 
 function loadImage(url) {
   return new Promise((resolve, reject) => {
@@ -499,40 +600,116 @@ function loadImage(url) {
   });
 }
 
-async function addFiles(files) {
+// Downscaled copy for on-screen use; printing always uses the original.
+function scaledUrl(img, max) {
+  const k = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+  if (k === 1) return Promise.resolve(img.src);
+  const c = document.createElement('canvas');
+  c.width = Math.round(img.naturalWidth * k);
+  c.height = Math.round(img.naturalHeight * k);
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, c.width, c.height);
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(img, 0, 0, c.width, c.height);
+  return new Promise((r) => c.toBlob((b) => r(URL.createObjectURL(b)), 'image/jpeg', 0.85));
+}
+
+async function importFile(f) {
+  const url = URL.createObjectURL(f);
+  let img;
+  try {
+    img = await loadImage(url);
+  } catch {
+    URL.revokeObjectURL(url);
+    return null;
+  }
+  const [thumb, preview] = await Promise.all([scaledUrl(img, 360), scaledUrl(img, 1800)]);
+  const src = 's' + nextId++;
+  images.set(src, { img, url, thumb, preview, name: f.name || 'bilde', w: img.naturalWidth, h: img.naturalHeight });
+  return src;
+}
+
+// place = true: also put the photos on the sheets (dropping onto the canvas / pasting).
+async function addFiles(files, place) {
   const list = [...files].filter((f) => f.type.startsWith('image/'));
   if (!list.length) return;
+  toast(`Leser ${plural(list.length, 'bilde', 'bilder')} …`, 0);
   pushHistory();
-  let last = null;
+  let added = 0, failed = 0, last = null;
   for (const f of list) {
-    const url = URL.createObjectURL(f);
-    let img;
-    try {
-      img = await loadImage(url);
-    } catch {
-      URL.revokeObjectURL(url);
-      toast(`Kunne ikke lese ${f.name} (formatet støttes ikke av nettleseren)`, 4000);
-      continue;
+    const src = await importFile(f);
+    if (!src) { failed++; continue; }
+    state.media.push(src);
+    added++;
+    if (place) {
+      const it = makeItem(src);
+      placeItem(it);
+      state.items.push(it);
+      last = it;
     }
-    const src = 's' + nextId++;
-    images.set(src, { img, url, name: f.name, w: img.naturalWidth, h: img.naturalHeight });
-    const d = state.defaultSize;
-    const long = Math.max(d.w, d.h), short = Math.min(d.w, d.h);
-    const landscape = img.naturalWidth > img.naturalHeight;
-    const it = {
-      id: nextId++, src, x: 0, y: 0, page: 0, rot: 0, zoom: 1, cx: 0, cy: 0,
-      w: landscape ? long : short, h: landscape ? short : long,
-    };
+    render();
+  }
+  if (last) { state.selected = last.id; state.cropMode = false; }
+  render();
+  if (!place && added) setTab('media');
+  const msg = added ? (place ? `${plural(added, 'bilde', 'bilder')} plassert på arkene` : `${plural(added, 'bilde', 'bilder')} lagt i Media`) : '';
+  const err = failed ? `${failed} kunne ikke leses (formatet støttes ikke av nettleseren)` : '';
+  toast([msg, err].filter(Boolean).join(' · '), failed ? 4500 : 2500);
+}
+
+function placeFromMedia(src) {
+  pushHistory();
+  const it = makeItem(src);
+  placeItem(it);
+  state.items.push(it);
+  render();
+  toast(`Plassert på ark ${it.page + 1}`);
+}
+
+function placeUnused() {
+  const counts = placementCounts();
+  const unused = state.media.filter((s) => !counts.has(s));
+  if (!unused.length) return toast('Alle bildene er allerede plassert');
+  pushHistory();
+  for (const src of unused) {
+    const it = makeItem(src);
     placeItem(it);
     state.items.push(it);
-    last = it;
   }
-  if (last) {
-    state.selected = last.id;
-    state.cropMode = false;
-    render();
-    toast(`${list.length} bilde${list.length === 1 ? '' : 'r'} lagt til`);
+  render();
+  toast(`${plural(unused.length, 'bilde', 'bilder')} plassert`);
+}
+
+function removeFromMedia(src) {
+  const n = placementCounts().get(src) || 0;
+  if (n && !confirm(`Bildet er plassert ${n} ${n === 1 ? 'gang' : 'ganger'}. Fjerne det fra Media og fra arkene?`)) return;
+  pushHistory();
+  state.media = state.media.filter((s) => s !== src);
+  state.items = state.items.filter((i) => i.src !== src);
+  if (!sel()) { state.selected = null; state.cropMode = false; }
+  compactPages();
+  render();
+}
+
+// Photo dragged from the library onto a sheet: land where dropped, or in a free spot on that sheet.
+function dropMediaOnPage(src, page, rect, clientX, clientY) {
+  pushHistory();
+  const it = makeItem(src);
+  const z = state.zoom;
+  it.page = page;
+  const pos = snapPos(it, (clientX - rect.left) / z - it.w / 2, (clientY - rect.top) / z - it.h / 2, page);
+  Object.assign(it, pos);
+  clampToSheet(it);
+  if (hasProblem(it)) {
+    const at = { x: it.x, y: it.y, w: it.w, h: it.h, rot: it.rot, cx: it.cx, cy: it.cy };
+    if (!tryPlaceOnPage(it, page)) Object.assign(it, at);
   }
+  state.items.push(it);
+  state.selected = it.id;
+  state.cropMode = false;
+  compactPages();
+  render();
 }
 
 /* ---------------- Item actions ---------------- */
@@ -561,7 +738,7 @@ function fillSheet() {
     count++;
   }
   render();
-  toast(count ? `La til ${count} kopi${count === 1 ? '' : 'er'}` : 'Det er ikke plass til flere på dette arket');
+  toast(count ? `La til ${count} ${count === 1 ? 'kopi' : 'kopier'}` : 'Det er ikke plass til flere på dette arket');
 }
 
 function deleteSel() {
@@ -581,6 +758,22 @@ function setSelSize(w, h) {
   it.w = clamp(w, 5, 5000);
   it.h = clamp(h, 5, 5000);
   render();
+}
+
+function moveSelToPage(value) {
+  const it = sel();
+  if (!it) return;
+  const target = value === 'new' ? pageCount() : +value;
+  if (target === it.page) return;
+  pushHistory();
+  if (!tryPlaceOnPage(it, target)) {
+    const p = printable(target);
+    Object.assign(it, { page: target, x: p.x0, y: p.y0 });
+    clampToSheet(it);
+  }
+  compactPages();
+  render();
+  pageEls[it.page]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
 
 function applySizeToAll() {
@@ -634,6 +827,7 @@ function addPage() {
   const page = pageCount();
   state.pages[page] = {};
   render();
+  if (isMobile()) setDrawer(false);
   pageEls[page]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
 
@@ -643,6 +837,19 @@ function removePage(page) {
   state.pages[page] = null;
   compactPages();
   render();
+}
+
+function pageAction(act, page) {
+  switch (act) {
+    case 'rotate': return rotatePage(page);
+    case 'arrange': return autoArrange(page);
+    case 'print': return doPrint([page]);
+    case 'pdf': return doPdf([page]);
+    case 'remove': return removePage(page);
+    case 'goto':
+      if (isMobile()) setDrawer(false);
+      return pageEls[page]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
 }
 
 /* ---------------- Printing ---------------- */
@@ -687,7 +894,7 @@ const nextFrame = () => new Promise((r) => requestAnimationFrame(() => setTimeou
 // Each sheet gets its own named @page so sheets of different sizes can share one job.
 async function doPrint(pages = pagesWithItems()) {
   pages = pages.filter(pageHasItems);
-  if (!pages.length) return toast('Legg til bilder først');
+  if (!pages.length) return toast('Legg bilder på arkene først');
   const root = $('print-root');
   for (const img of root.querySelectorAll('img')) URL.revokeObjectURL(img.src);
   root.innerHTML = '';
@@ -727,7 +934,7 @@ function loadJsPdf() {
 
 async function doPdf(pages = pagesWithItems()) {
   pages = pages.filter(pageHasItems);
-  if (!pages.length) return toast('Legg til bilder først');
+  if (!pages.length) return toast('Legg bilder på arkene først');
   try {
     toast('Laster PDF-bibliotek …', 0);
     await loadJsPdf();
@@ -749,6 +956,60 @@ async function doPdf(pages = pagesWithItems()) {
   }
 }
 
+/* ---------------- Start dialog ---------------- */
+
+const start = { w: 210, h: 297 };
+
+function openStartDialog() {
+  start.w = state.sheet.w;
+  start.h = state.sheet.h;
+  $('startPresets').innerHTML = PAPERS.filter((p) => p[1]).map(([name, w, h]) =>
+    `<button type="button" class="preset" data-name="${name}"><b>${name}</b><span>${fmt(w)} × ${fmt(h)} mm</span></button>`).join('');
+  syncStart();
+  $('startDialog').showModal();
+}
+
+function syncStart() {
+  $('startW').value = fmt(start.w);
+  $('startH').value = fmt(start.h);
+  const name = matchPreset(PAPERS, start.w, start.h);
+  document.querySelectorAll('#startPresets .preset').forEach((b) => b.classList.toggle('active', b.dataset.name === name));
+  document.querySelectorAll('#startDialog [data-orient]').forEach((b) =>
+    b.classList.toggle('active', (b.dataset.orient === 'landscape') === (start.w > start.h)));
+}
+
+function bindStartDialog() {
+  const dlg = $('startDialog');
+  $('startPresets').onclick = (e) => {
+    const b = e.target.closest('.preset');
+    if (!b) return;
+    const p = PAPERS.find((q) => q[0] === b.dataset.name);
+    [start.w, start.h] = orient(p[1], p[2], start.w > start.h);
+    syncStart();
+  };
+  dlg.querySelectorAll('[data-orient]').forEach((b) => {
+    b.onclick = () => {
+      if ((b.dataset.orient === 'landscape') !== (start.w > start.h)) [start.w, start.h] = [start.h, start.w];
+      syncStart();
+    };
+  });
+  const readInputs = () => {
+    start.w = clamp(numOr('startW', start.w), 20, 5000);
+    start.h = clamp(numOr('startH', start.h), 20, 5000);
+  };
+  $('startW').onchange = () => { readInputs(); syncStart(); };
+  $('startH').onchange = () => { readInputs(); syncStart(); };
+  dlg.addEventListener('close', () => {
+    if (dlg.returnValue !== 'ok') return;
+    readInputs();
+    state.sheet.w = start.w;
+    state.sheet.h = start.h;
+    syncSheetInputs();
+    zoomFit();
+    dlg.returnValue = '';
+  });
+}
+
 /* ---------------- Pointer interaction ---------------- */
 
 function pageIndexAt(clientY) {
@@ -759,6 +1020,19 @@ function pageIndexAt(clientY) {
     if (d < bestD) { bestD = d; best = i; }
   });
   return best;
+}
+
+function pageUnder(x, y) {
+  const el = document.elementFromPoint(x, y);
+  if (!el || el.closest('#panel')) return null;
+  return el.closest('.page');
+}
+
+function autoScroll(clientY) {
+  const r = pagesEl.getBoundingClientRect();
+  const bottom = r.bottom - (isMobile() ? 70 : 0);
+  if (clientY < r.top + 50) pagesEl.scrollTop -= 16;
+  else if (clientY > bottom - 50) pagesEl.scrollTop += 16;
 }
 
 function snapPos(it, x, y, page) {
@@ -784,16 +1058,19 @@ function clampToSheet(it) {
   it.y = clamp(it.y, 0, Math.max(0, s.h - it.h));
 }
 
+// --- placed photos ---
 pagesEl.addEventListener('pointerdown', (e) => {
   if (e.button !== 0 || e.target.closest('.page-head, #addPage')) return;
   const el = e.target.closest('.item');
   if (!el) {
+    if (isMobile()) setDrawer(false);
     if (state.selected !== null) { state.selected = null; state.cropMode = false; render(); }
     return;
   }
   e.preventDefault();
   const it = state.items.find((i) => i.id === +el.dataset.id);
   if (state.selected !== it.id) { state.selected = it.id; state.cropMode = false; }
+  if (!isMobile()) setTab('settings');
   const r = el.getBoundingClientRect();
   drag = {
     it, mode: state.cropMode ? 'crop' : 'move', moved: false, snap: snapshot(),
@@ -803,7 +1080,76 @@ pagesEl.addEventListener('pointerdown', (e) => {
   render();
 });
 
+// --- library thumbnails: mouse drags right away, touch needs a long press so the grid still scrolls ---
+const grid = $('mediaGrid');
+grid.addEventListener('pointerdown', (e) => {
+  if (e.button !== 0 || e.target.closest('button')) return;
+  const th = e.target.closest('.thumb');
+  if (!th) return;
+  const touch = e.pointerType === 'touch';
+  mdrag = { src: th.dataset.src, el: th, sx: e.clientX, sy: e.clientY, x: e.clientX, y: e.clientY, armed: !touch, started: false };
+  if (touch) {
+    mdrag.timer = setTimeout(() => {
+      if (!mdrag || mdrag.started) return;
+      mdrag.armed = true;
+      th.classList.add('armed');
+      navigator.vibrate?.(15);
+      startMediaDrag();
+    }, 280);
+  } else {
+    e.preventDefault();
+  }
+});
+grid.addEventListener('touchmove', (e) => { if (mdrag?.armed) e.preventDefault(); }, { passive: false });
+grid.addEventListener('contextmenu', (e) => { if (e.target.closest('.thumb')) e.preventDefault(); });
+grid.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-media]');
+  if (!b) return;
+  const src = b.closest('.thumb').dataset.src;
+  if (b.dataset.media === 'place') placeFromMedia(src);
+  else removeFromMedia(src);
+});
+
+function startMediaDrag() {
+  mdrag.started = true;
+  const ghost = $('dragGhost');
+  ghost.firstChild.src = images.get(mdrag.src).thumb;
+  ghost.hidden = false;
+  document.body.classList.add('media-dragging');
+  if (isMobile()) setDrawer(false);
+  render();
+  moveMediaGhost();
+}
+
+function moveMediaGhost() {
+  $('dragGhost').style.transform = `translate(${mdrag.x}px, ${mdrag.y}px)`;
+  const target = pageUnder(mdrag.x, mdrag.y);
+  pageEls.forEach((p) => p.classList.toggle('drop-target', p === target));
+}
+
+function endMediaDrag() {
+  if (!mdrag) return;
+  clearTimeout(mdrag.timer);
+  mdrag.el.classList.remove('armed');
+  const wasStarted = mdrag.started;
+  mdrag = null;
+  $('dragGhost').hidden = true;
+  document.body.classList.remove('media-dragging');
+  pageEls.forEach((p) => p.classList.remove('drop-target'));
+  if (wasStarted) render();
+}
+
 window.addEventListener('pointermove', (e) => {
+  if (mdrag) {
+    mdrag.x = e.clientX;
+    mdrag.y = e.clientY;
+    const dist = Math.hypot(e.clientX - mdrag.sx, e.clientY - mdrag.sy);
+    if (!mdrag.armed) { if (dist > 8) endMediaDrag(); return; }
+    if (!mdrag.started) { if (dist < 4) return; startMediaDrag(); }
+    moveMediaGhost();
+    autoScroll(e.clientY);
+    return;
+  }
   if (!drag) return;
   const { it } = drag;
   const z = state.zoom;
@@ -827,15 +1173,32 @@ window.addEventListener('pointermove', (e) => {
     if (!e.altKey) ({ x, y } = snapPos(it, x, y, page));
     Object.assign(it, { x, y, page });
     clampToSheet(it);
+    autoScroll(e.clientY);
   }
   render();
 });
 
-window.addEventListener('pointerup', () => {
+window.addEventListener('pointerup', (e) => {
+  if (mdrag) {
+    const d = mdrag;
+    const target = d.started ? pageUnder(e.clientX, e.clientY) : null;
+    const page = target ? pageEls.indexOf(target) : -1;
+    const rect = target?.getBoundingClientRect();
+    endMediaDrag();
+    if (page >= 0) dropMediaOnPage(d.src, page, rect, e.clientX, e.clientY);
+    return;
+  }
   if (!drag) return;
-  const moved = drag.moved;
+  const { moved } = drag;
   drag = null;
   if (moved) { compactPages(); render(); }
+  else if (isMobile()) setTab('settings', true);
+});
+
+window.addEventListener('pointercancel', () => {
+  if (mdrag && !mdrag.armed) mdrag = null;
+  else endMediaDrag();
+  if (drag) { drag = null; compactPages(); render(); }
 });
 
 pagesEl.addEventListener('dblclick', (e) => {
@@ -854,15 +1217,7 @@ pagesEl.addEventListener('change', (e) => {
 pagesEl.addEventListener('click', (e) => {
   if (e.target.closest('#addPage')) return addPage();
   const b = e.target.closest('button[data-act]');
-  if (!b) return;
-  const page = +b.dataset.page;
-  switch (b.dataset.act) {
-    case 'rotate': return rotatePage(page);
-    case 'arrange': return autoArrange(page);
-    case 'print': return doPrint([page]);
-    case 'pdf': return doPdf([page]);
-    case 'remove': return removePage(page);
-  }
+  if (b) pageAction(b.dataset.act, +b.dataset.page);
 });
 
 let lastWheel = 0;
@@ -881,10 +1236,10 @@ pagesEl.addEventListener('wheel', (e) => {
   render();
 }, { passive: false });
 
-/* ---------------- Keyboard, drop, paste ---------------- */
+/* ---------------- Keyboard, file drop, paste ---------------- */
 
 document.addEventListener('keydown', (e) => {
-  if (e.target.matches('input, select, textarea')) return;
+  if (e.target.matches('input, select, textarea') || $('startDialog').open) return;
   const mod = e.ctrlKey || e.metaKey;
   const key = e.key.toLowerCase();
   if (mod && key === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
@@ -910,21 +1265,27 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
+// Files dropped on the panel go to Media only; dropped on the sheets they are placed as well.
 let dragDepth = 0;
 const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
-window.addEventListener('dragenter', (e) => { if (hasFiles(e)) { dragDepth++; $('dropOverlay').hidden = false; } });
-window.addEventListener('dragleave', (e) => { if (hasFiles(e) && --dragDepth <= 0) { dragDepth = 0; $('dropOverlay').hidden = true; } });
-window.addEventListener('dragover', (e) => { if (hasFiles(e)) e.preventDefault(); });
+const clearDrop = () => { dragDepth = 0; delete document.body.dataset.drop; };
+window.addEventListener('dragenter', (e) => { if (hasFiles(e)) dragDepth++; });
+window.addEventListener('dragleave', (e) => { if (hasFiles(e) && --dragDepth <= 0) clearDrop(); });
+window.addEventListener('dragover', (e) => {
+  if (!hasFiles(e)) return;
+  e.preventDefault();
+  document.body.dataset.drop = e.target.closest?.('#panel') ? 'media' : 'place';
+});
 window.addEventListener('drop', (e) => {
   if (!hasFiles(e)) return;
   e.preventDefault();
-  dragDepth = 0;
-  $('dropOverlay').hidden = true;
-  addFiles(e.dataTransfer.files);
+  const toMedia = !!e.target.closest?.('#panel');
+  clearDrop();
+  addFiles(e.dataTransfer.files, !toMedia);
 });
 document.addEventListener('paste', (e) => {
   const files = [...(e.clipboardData?.files || [])];
-  if (files.length) { e.preventDefault(); addFiles(files); }
+  if (files.length) { e.preventDefault(); addFiles(files, state.tab !== 'media'); }
 });
 
 /* ---------------- Panel bindings ---------------- */
@@ -932,20 +1293,24 @@ document.addEventListener('paste', (e) => {
 function fillSelect(el, list) {
   el.innerHTML = list.map(([name]) => `<option>${name}</option>`).join('');
 }
-const numOr = (id, fallback) => {
+function numOr(id, fallback) {
   const v = parseFloat(String($(id).value).replace(',', '.'));
   return Number.isFinite(v) ? v : fallback;
-};
-
-function orient(presetW, presetH, landscape) {
-  const long = Math.max(presetW, presetH), short = Math.min(presetW, presetH);
-  return landscape ? [long, short] : [short, long];
 }
 
 function bindPanel() {
   fillSelect($('paperPreset'), PAPERS);
   fillSelect($('defaultSize'), SIZES);
   fillSelect($('selSize'), SIZES);
+
+  document.querySelectorAll('.tab').forEach((b) => {
+    b.onclick = () => {
+      const open = $('panel').classList.contains('open');
+      if (isMobile() && open && state.tab === b.dataset.tab) setDrawer(false);
+      else setTab(b.dataset.tab, isMobile());
+    };
+  });
+  $('drawerHandle').onclick = () => setDrawer(!$('panel').classList.contains('open'));
 
   const sheetChange = (fn, fit = false) => () => {
     pushHistory();
@@ -967,7 +1332,8 @@ function bindPanel() {
   $('cutLines').onchange = sheetChange((s) => { s.cutLines = $('cutLines').checked; });
 
   $('addBtn').onclick = () => $('fileInput').click();
-  $('fileInput').onchange = (e) => { addFiles(e.target.files); e.target.value = ''; };
+  $('fileInput').onchange = (e) => { addFiles(e.target.files, false); e.target.value = ''; };
+  $('placeUnusedBtn').onclick = placeUnused;
   $('defaultSize').onchange = (e) => {
     const p = SIZES.find((q) => q[0] === e.target.value);
     if (p[1]) state.defaultSize = { w: p[1], h: p[2] };
@@ -976,17 +1342,26 @@ function bindPanel() {
   };
   $('defW').onchange = () => { state.defaultSize.w = clamp(numOr('defW', 100), 5, 5000); syncSheetInputs(); saveSettings(); };
   $('defH').onchange = () => { state.defaultSize.h = clamp(numOr('defH', 150), 5, 5000); syncSheetInputs(); saveSettings(); };
-  $('arrangeBtn').onclick = () => (state.items.length ? autoArrange() : toast('Legg til bilder først'));
+
+  $('sheetList').onclick = (e) => {
+    const b = e.target.closest('button[data-act]');
+    if (b) pageAction(b.dataset.act, +b.dataset.page);
+  };
+  $('addPageBtn').onclick = addPage;
+  $('arrangeBtn').onclick = () => (state.items.length ? autoArrange() : toast('Legg bilder på arkene først'));
   $('allowRotate').onchange = (e) => { state.allowRotate = e.target.checked; saveSettings(); };
-  $('clearBtn').onclick = () => {
-    if (!state.items.length || !confirm('Fjerne alle bildene?')) return;
+  $('newProjectBtn').onclick = () => {
+    if ((state.items.length || state.media.length) && !confirm('Starte et nytt prosjekt? Alle bilder og ark fjernes.')) return;
     pushHistory();
     state.items = [];
+    state.media = [];
     state.pages = [];
     state.selected = null;
     state.cropMode = false;
     render();
-    toast('Alle bilder fjernet – Ctrl+Z for å angre');
+    setTab('media');
+    setDrawer(false);
+    openStartDialog();
   };
 
   $('selSize').onchange = (e) => {
@@ -1002,7 +1377,12 @@ function bindPanel() {
   $('selSwap').onclick = () => { const it = sel(); if (it) setSelSize(it.h, it.w); };
   $('selZoom').onpointerdown = () => pushHistory();
   $('selZoom').oninput = (e) => { const it = sel(); if (it) { it.zoom = +e.target.value; render(); } };
-  $('selCrop').onclick = () => { if (sel()) { state.cropMode = !state.cropMode; render(); } };
+  $('selCrop').onclick = () => {
+    if (!sel()) return;
+    state.cropMode = !state.cropMode;
+    render();
+    if (state.cropMode && isMobile()) setDrawer(false);
+  };
   $('selRotate').onclick = () => { const it = sel(); if (it) { pushHistory(); rotateFrame(it); render(); } };
   $('selResetCrop').onclick = () => {
     const it = sel();
@@ -1011,6 +1391,7 @@ function bindPanel() {
     Object.assign(it, { zoom: 1, cx: 0, cy: 0 });
     render();
   };
+  $('selPage').onchange = (e) => moveSelToPage(e.target.value);
   $('selDup').onclick = duplicateSel;
   $('selFill').onclick = fillSheet;
   $('selApplyAll').onclick = applySizeToAll;
@@ -1032,7 +1413,10 @@ function bindPanel() {
 
 loadSettings();
 bindPanel();
+bindStartDialog();
 syncSheetInputs();
+setTab('media');
 render();
 requestAnimationFrame(zoomFit);
 window.addEventListener('load', zoomFit);
+openStartDialog();
