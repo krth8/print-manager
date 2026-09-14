@@ -4,8 +4,15 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#eceef4">
+<meta name="description" content="Legg ut bilder på utskriftsark: størrelser, beskjæring, passepartout, auto-arrangering, utskrift og PDF.">
 <title>Print Manager</title>
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🖨️</text></svg>">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Print Manager">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
@@ -100,6 +107,15 @@
           <div id="sheetList" class="sheet-list"></div>
           <button id="arrangeBtn" class="btn tonal block"><i data-i="grid"></i>Auto-arranger alle</button>
           <label class="switch"><input type="checkbox" id="allowRotate"><span class="track"></span><span>Tillat rotering for bedre plass</span></label>
+        </div>
+
+        <div class="card" id="installCard" hidden>
+          <div class="card-head">
+            <span class="chip mint"><i data-i="download"></i></span>
+            <h2>Installer som app</h2>
+          </div>
+          <p class="hint" id="installText">Åpnes i eget vindu, virker uten nett, og du kan dele bilder rett til appen.</p>
+          <button class="btn primary block" id="installBtn" hidden><i data-i="download"></i>Installer Print Manager</button>
         </div>
 
         <button id="newProjectBtn" class="btn ghost danger block"><i data-i="plus-square"></i>Nytt prosjekt</button>

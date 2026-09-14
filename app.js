@@ -1616,6 +1616,65 @@ function bindPanel() {
   window.addEventListener('resize', () => { if (sel()) updatePanel(); });
 }
 
+/* ---------------- PWA: install, offline, share target, file handler ---------------- */
+
+function setupPwa() {
+  if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+    navigator.serviceWorker.register('./sw.js').catch(() => { /* app still works without it */ });
+  }
+
+  const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+  const ios = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  let deferredPrompt = null;
+
+  if (!standalone && ios) {
+    $('installCard').hidden = false;
+    $('installText').textContent = 'Trykk Del-knappen i Safari og velg «Legg til på Hjem-skjerm». Da åpnes appen i eget vindu og virker uten nett.';
+  }
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault();
+    deferredPrompt = e;
+    $('installCard').hidden = false;
+    $('installBtn').hidden = false;
+  });
+  $('installBtn').onclick = async () => {
+    if (!deferredPrompt) return;
+    deferredPrompt.prompt();
+    await deferredPrompt.userChoice.catch(() => null);
+    deferredPrompt = null;
+    $('installBtn').hidden = true;
+  };
+  window.addEventListener('appinstalled', () => {
+    $('installCard').hidden = true;
+    toast('Print Manager er installert');
+  });
+
+  // "Open with Print Manager" from the desktop file manager.
+  if ('launchQueue' in window) {
+    window.launchQueue.setConsumer(async (params) => {
+      if (!params.files?.length) return;
+      const files = await Promise.all(params.files.map((h) => h.getFile()));
+      addFiles(files, false);
+    });
+  }
+}
+
+// Photos shared from another app arrive via the service worker's share-target cache.
+async function receiveSharedFiles() {
+  if (!new URLSearchParams(location.search).has('shared') || !('caches' in window)) return;
+  history.replaceState(null, '', location.pathname);
+  const cache = await caches.open('pm-share');
+  const files = [];
+  for (const req of await cache.keys()) {
+    const res = await cache.match(req);
+    const blob = await res.blob();
+    const name = decodeURIComponent(res.headers.get('X-File-Name') || 'bilde');
+    files.push(new File([blob], name, { type: blob.type || res.headers.get('Content-Type') || 'image/jpeg' }));
+    await cache.delete(req);
+  }
+  if (files.length) addFiles(files, false);
+}
+
 hydrateIcons();
 loadSettings();
 bindPanel();
@@ -1625,4 +1684,6 @@ setTab('media');
 render();
 requestAnimationFrame(zoomFit);
 window.addEventListener('load', zoomFit);
+setupPwa();
 openStartDialog();
+receiveSharedFiles();
