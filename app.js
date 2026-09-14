@@ -4,6 +4,7 @@ const $ = (id) => document.getElementById(id);
 const EPS = 0.01;
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const fmt = (v) => Math.round(v * 10) / 10;
+const cm = (mm) => (Math.round(mm) / 10).toLocaleString('nb-NO', { maximumFractionDigits: 2 });
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 const isMobile = () => matchMedia('(max-width: 760px)').matches;
@@ -25,8 +26,10 @@ const state = {
   media: [],     // image library, in import order
   allowRotate: true,
   defaultSize: { w: 100, h: 150 },
+  matDefault: 5, // passepartout extra per axis (mm)
   dpi: 300,
-  items: [],     // placed photos: { id, src, x, y, w, h, page, rot, zoom, cx, cy }  (mm)
+  // placed photos, mm. w/h are the printed size including the passepartout extra `mat`.
+  items: [],     // { id, src, x, y, w, h, page, rot, zoom, cx, cy, mat }
   selected: null,
   cropMode: false,
   zoom: 2,       // px per mm
@@ -36,6 +39,8 @@ const images = new Map(); // src -> { img, url, preview, thumb, name, w, h }
 let nextId = 1;
 let drag = null;   // moving / cropping a placed photo
 let mdrag = null;  // dragging a photo out of the media library
+let tap = null;    // touch on an unselected photo: select on release unless the finger pans
+let pinch = null;
 
 /* ---------------- Settings ---------------- */
 
@@ -47,12 +52,14 @@ function loadSettings() {
     if (typeof s.allowRotate === 'boolean') state.allowRotate = s.allowRotate;
     if (s.defaultSize) state.defaultSize = s.defaultSize;
     if (s.dpi) state.dpi = s.dpi;
+    if (Number.isFinite(s.matDefault)) state.matDefault = s.matDefault;
   } catch { /* ignore */ }
 }
 function saveSettings() {
   try {
     localStorage.setItem('print-manager', JSON.stringify({
-      sheet: state.sheet, allowRotate: state.allowRotate, defaultSize: state.defaultSize, dpi: state.dpi,
+      sheet: state.sheet, allowRotate: state.allowRotate, defaultSize: state.defaultSize,
+      dpi: state.dpi, matDefault: state.matDefault,
     }));
   } catch { /* ignore */ }
 }
@@ -83,6 +90,7 @@ function redo() { if (redoStack.length) { undoStack.push(snapshot()); restore(re
 
 const sel = () => state.items.find((i) => i.id === state.selected);
 const pageHasItems = (page) => state.items.some((i) => i.page === page);
+const pageItemCount = (page) => state.items.filter((i) => i.page === page).length;
 const usedPages = () => state.items.reduce((n, i) => Math.max(n, i.page + 1), 1);
 const pageCount = () => Math.max(usedPages(), state.pages.length);
 
@@ -120,8 +128,15 @@ function orient(presetW, presetH, landscape) {
   const long = Math.max(presetW, presetH), short = Math.min(presetW, presetH);
   return landscape ? [long, short] : [short, long];
 }
+function paperIcon(w, h, box = 26) {
+  const k = box / Math.max(w, h);
+  return `<span class="paper-ico"><i style="width:${Math.round(w * k)}px;height:${Math.round(h * k)}px"></i></span>`;
+}
 
 /* ---------------- Geometry ---------------- */
+
+const matOf = (it) => it.mat || 0;
+const nominal = (it) => ({ w: it.w - matOf(it), h: it.h - matOf(it) });
 
 function collides(a, b, g) {
   return a.x < b.x + b.w + g - EPS && b.x < a.x + a.w + g - EPS &&
@@ -144,7 +159,7 @@ function cropGeom(it) {
   const s = Math.max(it.w / sw, it.h / sh) * it.zoom; // mm per source pixel
   const rx = Math.max(0, (sw * s - it.w) / 2);
   const ry = Math.max(0, (sh * s - it.h) / 2);
-  return { s, rx, ry, rot, dw: im.w * s, dh: im.h * s, tx: -it.cx * rx, ty: -it.cy * ry, dpi: 25.4 / s };
+  return { s, sw, sh, rx, ry, rot, dw: im.w * s, dh: im.h * s, tx: -it.cx * rx, ty: -it.cy * ry, dpi: 25.4 / s };
 }
 
 // Rotate the whole photo 90° (clockwise by default): frame swaps and the crop follows.
@@ -157,6 +172,13 @@ function rotateFrame(it, ccw = false) {
 // Rotation chosen by the layout engine: never turns an upright photo upside down.
 function autoRotate(it) {
   rotateFrame(it, it.rot === 90 || it.rot === 180);
+}
+
+function isLandscape(it) {
+  const n = nominal(it);
+  if (Math.abs(n.w - n.h) > EPS) return n.w > n.h;
+  const im = images.get(it.src);
+  return it.rot % 180 ? im.h > im.w : im.w > im.h;
 }
 
 function findSpot(w, h, page, exclude) {
@@ -198,7 +220,7 @@ function makeItem(src) {
   const im = images.get(src);
   const d = state.defaultSize;
   const [w, h] = orient(d.w, d.h, im.w > im.h);
-  return { id: nextId++, src, x: 0, y: 0, page: 0, rot: 0, zoom: 1, cx: 0, cy: 0, w, h };
+  return { id: nextId++, src, x: 0, y: 0, page: 0, rot: 0, zoom: 1, cx: 0, cy: 0, mat: 0, w, h };
 }
 
 /* ---------------- Auto arrange (MaxRects) ---------------- */
@@ -332,9 +354,11 @@ function setTab(tab, openDrawer = false) {
   document.querySelectorAll('.tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
   document.querySelectorAll('.tab-panel').forEach((p) => { p.hidden = p.dataset.panel !== tab; });
   if (openDrawer) setDrawer(true);
+  updatePanel();
 }
 function setDrawer(open) {
   $('panel').classList.toggle('open', open);
+  if (open) requestAnimationFrame(updatePanel);
 }
 
 /* ---------------- Rendering ---------------- */
@@ -358,15 +382,15 @@ function pageHeadHtml(i) {
   const empty = !pageHasItems(i);
   const d = `data-page="${i}"`;
   const dis = empty ? ' disabled' : '';
-  return `<b>Ark ${i + 1}</b>
+  return `<span class="pill lilac">Ark ${i + 1}</span>
     <select data-act="size" ${d} title="Arkstørrelse for dette arket">${opts}</select>
-    <button data-act="rotate" ${d} title="Stående / liggende">⇄</button>
+    <button class="icon-btn" data-act="rotate" ${d} title="Stående / liggende">${icon('swap')}</button>
     <span class="dims">${fmt(sh.w)} × ${fmt(sh.h)} mm</span>
-    <span class="spacer"></span>
-    <button data-act="arrange" ${d} title="Auto-arranger bare dette arket"${dis}>▦</button>
-    <button data-act="print" ${d} title="Skriv ut bare dette arket"${dis}>🖨<span class="lbl"> Skriv ut</span></button>
-    <button data-act="pdf" ${d} title="PDF av bare dette arket"${dis}>⬇<span class="lbl"> PDF</span></button>
-    ${empty ? `<button data-act="remove" ${d} title="Fjern arket">✕</button>` : ''}`;
+    <span class="sep"></span>
+    <button class="icon-btn" data-act="arrange" ${d} title="Auto-arranger dette arket"${dis}>${icon('grid')}</button>
+    <button class="icon-btn" data-act="print" ${d} title="Skriv ut dette arket"${dis}>${icon('printer')}</button>
+    <button class="icon-btn" data-act="pdf" ${d} title="PDF av dette arket"${dis}>${icon('download')}</button>
+    ${empty ? `<button class="icon-btn danger" data-act="remove" ${d} title="Fjern arket">${icon('x')}</button>` : ''}`;
 }
 
 function render() {
@@ -392,10 +416,12 @@ function render() {
     Object.assign(el.firstChild.style, { left: m * z + 'px', top: m * z + 'px', right: m * z + 'px', bottom: m * z + 'px' });
     const ghost = i >= real;
     const head = ghost ? '' : pageHeadHtml(i);
-    if (el.children[1]._html !== head) {
-      el.children[1].innerHTML = head;
-      el.children[1]._html = head;
+    const headEl = el.children[1];
+    if (headEl._html !== head) {
+      headEl.innerHTML = head;
+      headEl._html = head;
     }
+    headEl.hidden = ghost;
     el.classList.toggle('empty', !ghost && !pageHasItems(i));
     el.classList.toggle('ghost', ghost);
   });
@@ -408,37 +434,41 @@ function render() {
       el = document.createElement('div');
       el.className = 'item';
       el.dataset.id = it.id;
-      const img = document.createElement('img');
-      img.draggable = false;
-      img.alt = '';
-      img.src = images.get(it.src).preview;
-      const warn = document.createElement('div');
-      warn.className = 'warn';
-      el.append(img, warn);
+      el.innerHTML = '<img alt="" draggable="false"><div class="mat"></div><div class="warn"></div><span class="pill tag"></span>';
+      [el._img, el._mat, el._warn, el._tag] = el.children;
+      el._img.src = images.get(it.src).preview;
       itemEls.set(it.id, el);
     }
     if (el.parentNode !== pageEls[it.page]) pageEls[it.page].appendChild(el);
     Object.assign(el.style, { left: it.x * z + 'px', top: it.y * z + 'px', width: it.w * z + 'px', height: it.h * z + 'px' });
     const g = cropGeom(it);
-    Object.assign(el.firstChild.style, {
+    Object.assign(el._img.style, {
       width: g.dw * z + 'px',
       height: g.dh * z + 'px',
       transform: `translate(-50%,-50%) translate(${g.tx * z}px,${g.ty * z}px) rotate(${g.rot}deg)`,
     });
+    const mat = matOf(it);
+    el._mat.hidden = !mat;
+    if (mat) Object.assign(el._mat.style, { inset: (mat / 2) * z + 'px' });
+    const nm = nominal(it);
+    el._tag.textContent = `${cm(nm.w)} × ${cm(nm.h)} cm${mat ? ' + pp' : ''}`;
+
     const problem = hasProblem(it);
     const lowres = g.dpi < 150;
     el.classList.toggle('selected', it.id === state.selected);
     el.classList.toggle('crop', it.id === state.selected && state.cropMode);
     el.classList.toggle('problem', problem);
-    const label = problem ? (inPrintable(it) ? 'Overlapper' : 'Utenfor marg') : lowres ? `Lav oppløsning (${Math.round(g.dpi)} DPI)` : '';
-    el.lastChild.innerHTML = label ? `<span>${label}</span>` : '';
+    const warn = problem
+      ? `<span class="pill rose">${icon('alert')}${inPrintable(it) ? 'Overlapper' : 'Utenfor marg'}</span>`
+      : lowres ? `<span class="pill lemon">${icon('alert')}${Math.round(g.dpi)} DPI</span>` : '';
+    if (el._warn._html !== warn) { el._warn.innerHTML = warn; el._warn._html = warn; }
   }
   for (const [id, el] of itemEls) {
     if (!alive.has(id)) { el.remove(); itemEls.delete(id); }
   }
 
   renderMedia();
-  renderSheetList();
+  renderSheetLists();
   updatePanel();
   updateStatus();
   saveSettings();
@@ -460,14 +490,13 @@ function renderMedia() {
   $('mediaGrid').innerHTML = state.media.map((src) => {
     const im = images.get(src);
     const c = counts.get(src) || 0;
-    const badge = c
-      ? `<span class="count${c > 1 ? ' multi' : ''}" title="Plassert ${c} ${c === 1 ? 'gang' : 'ganger'}">${c > 1 ? '×' + c : '✓'}</span>`
-      : '';
+    const badge = c === 1
+      ? `<span class="pill mint count" title="Plassert 1 gang">${icon('check')}</span>`
+      : c > 1 ? `<span class="pill lilac count" title="Plassert ${c} ganger">×${c}</span>` : '';
     return `<div class="thumb${src === current ? ' current' : ''}" data-src="${src}" title="${esc(im.name)}">
       <img src="${im.thumb}" alt="" draggable="false">${badge}
-      <button class="t-del" data-media="remove" title="Fjern fra Media">✕</button>
-      <button class="t-place" data-media="place" title="Plasser automatisk">+</button>
-      <span class="t-name">${esc(im.name)}</span>
+      <button class="t-btn t-del" data-media="remove" title="Fjern fra Media">${icon('x')}</button>
+      <button class="t-btn t-place" data-media="place" title="Plasser automatisk">${icon('plus')}</button>
     </div>`;
   }).join('');
   $('mediaEmpty').hidden = state.media.length > 0;
@@ -475,34 +504,44 @@ function renderMedia() {
   $('placeUnusedBtn').disabled = !state.media.some((s) => !counts.has(s));
 }
 
-let sheetListKey = '';
-function renderSheetList() {
-  const rows = [];
-  for (let i = 0; i < pageCount(); i++) {
-    const n = state.items.filter((it) => it.page === i).length;
-    const sh = sheetOf(i);
-    const dis = n ? '' : ' disabled';
-    rows.push(`<div class="sheet-row">
-      <div><b>Ark ${i + 1}</b><span class="muted">${sizeName(sh.w, sh.h)} · ${plural(n, 'bilde', 'bilder')}</span></div>
-      <button data-act="goto" data-page="${i}" title="Vis arket">Vis</button>
-      <button data-act="print" data-page="${i}" title="Skriv ut dette arket"${dis}>🖨</button>
-      <button data-act="pdf" data-page="${i}" title="PDF av dette arket"${dis}>⬇</button>
-    </div>`);
-  }
-  const html = rows.join('');
-  if (html !== sheetListKey) {
-    $('sheetList').innerHTML = html;
-    sheetListKey = html;
-  }
+function sheetRowHtml(i, actions) {
+  const n = pageItemCount(i);
+  const sh = sheetOf(i);
+  return `<div class="sheet-row">
+    ${paperIcon(sh.w, sh.h)}
+    <div class="sr-main">
+      <div class="sr-title">Ark ${i + 1}</div>
+      <div class="pills"><span class="pill sky">${sizeName(sh.w, sh.h)}</span><span class="pill ${n ? 'mint' : ''}">${plural(n, 'bilde', 'bilder')}</span></div>
+    </div>
+    ${actions(i, n)}
+  </div>`;
 }
 
+let sheetListKey = '', printListKey = '';
+function renderSheetLists() {
+  const rows = (actions) => [...Array(pageCount()).keys()].map((i) => sheetRowHtml(i, actions)).join('');
+  const sheets = rows((i, n) =>
+    `<button class="icon-btn" data-act="goto" data-page="${i}" title="Vis arket">${icon('eye')}</button>` +
+    (n ? '' : `<button class="icon-btn danger" data-act="remove" data-page="${i}" title="Fjern arket">${icon('x')}</button>`));
+  if (sheets !== sheetListKey) { $('sheetList').innerHTML = sheets; sheetListKey = sheets; }
+  const prints = rows((i, n) =>
+    `<button class="icon-btn" data-act="print" data-page="${i}" title="Skriv ut dette arket"${n ? '' : ' disabled'}>${icon('printer')}</button>
+     <button class="icon-btn" data-act="pdf" data-page="${i}" title="PDF av dette arket"${n ? '' : ' disabled'}>${icon('download')}</button>`);
+  if (prints !== printListKey) { $('printList').innerHTML = prints; printListKey = prints; }
+}
+
+let statusKey = '';
 function updateStatus() {
   const n = state.items.length;
   const problems = state.items.filter(hasProblem).length;
-  $('status').textContent = n
-    ? `${plural(n, 'bilde', 'bilder')} på ${pageCount()} ark${problems ? ` · ⚠ ${problems}` : ''}`
-    : '';
+  const html = n
+    ? `<span class="pill sky">${plural(n, 'bilde', 'bilder')}</span><span class="pill lilac">${pageCount()} ark</span>` +
+      (problems ? `<span class="pill rose">${icon('alert')}${problems}</span>` : '')
+    : '<span class="pill">Tomt prosjekt</span>';
+  if (html !== statusKey) { $('status').innerHTML = html; statusKey = html; }
   $('zoomLabel').textContent = Math.round((state.zoom / (96 / 25.4)) * 100) + ' %';
+  $('undoBtn').disabled = !undoStack.length;
+  $('redoBtn').disabled = !redoStack.length;
 }
 
 function setValue(id, v) {
@@ -515,20 +554,36 @@ function updatePanel() {
   const it = sel();
   $('selPanel').hidden = !it;
   $('selEmpty').hidden = !!it;
-  if (!it) return;
+  if (!it || state.tab !== 'settings') return;
   const im = images.get(it.src);
   const g = cropGeom(it);
+  const nm = nominal(it);
   $('selThumb').src = im.thumb;
-  $('selName').textContent = `${im.name} · ${im.w}×${im.h} px`;
+  $('selName').textContent = im.name;
+  $('selName').title = `${im.name} · ${im.w}×${im.h} px`;
   const dpi = Math.round(g.dpi);
   const badge = $('selDpi');
-  badge.textContent = `${dpi} DPI på utskrift${dpi < 150 ? ' – kan bli uskarpt' : ''}`;
-  badge.className = 'badge' + (dpi < 150 ? ' bad' : dpi < 250 ? ' ok' : '');
-  setValue('selW', fmt(it.w));
-  setValue('selH', fmt(it.h));
-  $('selSize').value = matchPreset(SIZES, it.w, it.h);
+  badge.textContent = `${dpi} DPI`;
+  badge.title = dpi < 150 ? 'Lav oppløsning – kan bli uskarpt' : 'Oppløsning på utskrift';
+  badge.className = 'pill ' + (dpi < 150 ? 'rose' : dpi < 250 ? 'lemon' : 'mint');
+  $('selPageTag').textContent = `Ark ${it.page + 1}`;
+
+  setValue('selW', fmt(nm.w));
+  setValue('selH', fmt(nm.h));
+  $('selSize').value = matchPreset(SIZES, nm.w, nm.h);
+  const mat = matOf(it);
+  $('selMat').checked = mat > 0;
+  $('matRow').hidden = !mat;
+  setValue('selMatMm', fmt(mat || state.matDefault));
+  $('matHint').textContent = mat
+    ? `Skrives ut som ${cm(it.w)} × ${cm(it.h)} cm. Stiplet linje viser ${cm(nm.w)} × ${cm(nm.h)} cm.`
+    : 'Legger til ekstra bilde rundt kanten, så det er lettere å plassere bak en passepartout.';
+
   setValue('selZoom', it.zoom);
-  $('selCrop').classList.toggle('active', state.cropMode);
+  $('selZoom').style.setProperty('--p', ((it.zoom - 1) / 4) * 100 + '%');
+  $('selCrop').classList.toggle('on', state.cropMode);
+  $('selCrop').lastChild.textContent = state.cropMode ? 'Ferdig' : 'Beskjær';
+  updateNavigator(it);
 
   let opts = '';
   for (let i = 0; i < pageCount(); i++) {
@@ -555,17 +610,22 @@ function syncSheetInputs() {
   setValue('defW', fmt(state.defaultSize.w));
   setValue('defH', fmt(state.defaultSize.h));
   $('defaultSize').value = matchPreset(SIZES, state.defaultSize.w, state.defaultSize.h);
-  $('dpi').value = String(state.dpi);
+  document.querySelectorAll('#dpiSeg button').forEach((b) => b.classList.toggle('active', +b.dataset.dpi === state.dpi));
 }
 
-function setZoom(z) {
-  const c = pagesEl.getBoundingClientRect();
-  const cx = pagesEl.scrollLeft + c.width / 2, cy = pagesEl.scrollTop + c.height / 2;
+// Zoom keeping the point under (ax, ay) in place.
+function setZoom(z, ax, ay) {
+  const r = pagesEl.getBoundingClientRect();
+  ax ??= r.left + r.width / 2;
+  ay ??= r.top + r.height / 2;
   const old = state.zoom;
   state.zoom = clamp(z, 0.3, 15);
+  const k = state.zoom / old;
+  const px = pagesEl.scrollLeft + ax - r.left;
+  const py = pagesEl.scrollTop + ay - r.top;
   render();
-  pagesEl.scrollLeft = cx * (state.zoom / old) - c.width / 2;
-  pagesEl.scrollTop = cy * (state.zoom / old) - c.height / 2;
+  pagesEl.scrollLeft = px * k - (ax - r.left);
+  pagesEl.scrollTop = py * k - (ay - r.top);
 }
 function zoomFit() {
   const c = pagesEl.getBoundingClientRect();
@@ -575,7 +635,7 @@ function zoomFit() {
     w = Math.max(w, s.w);
     h = Math.max(h, s.h);
   }
-  const [padX, padY] = isMobile() ? [30, 220] : [90, 130];
+  const [padX, padY] = isMobile() ? [30, 240] : [100, 150];
   state.zoom = clamp(Math.min((c.width - padX) / w, (c.height - padY) / h), 0.3, 15);
   render();
 }
@@ -588,6 +648,65 @@ function toast(msg, ms = 2500) {
   clearTimeout(toastTimer);
   if (ms) toastTimer = setTimeout(() => t.classList.remove('show'), ms);
 }
+
+/* ---------------- Crop navigator ---------------- */
+
+const navEl = $('nav'), navImg = $('navImg'), navRect = $('navRect');
+let navDrag = null;
+
+function navGeom(it) {
+  const g = cropGeom(it);
+  const boxW = Math.max(120, navEl.parentElement.clientWidth - 20);
+  const boxH = 180;
+  let pw = boxW, ph = (pw * g.sh) / g.sw;
+  if (ph > boxH) { ph = boxH; pw = (ph * g.sw) / g.sh; }
+  return { g, pw, ph };
+}
+
+function updateNavigator(it) {
+  if (!navEl.parentElement.clientWidth) return;
+  const { g, pw, ph } = navGeom(it);
+  const thumb = images.get(it.src).thumb;
+  if (navImg.getAttribute('src') !== thumb) navImg.src = thumb;
+  navEl.style.width = pw + 'px';
+  navEl.style.height = ph + 'px';
+  const [iw, ih] = g.rot % 180 ? [ph, pw] : [pw, ph];
+  Object.assign(navImg.style, { width: iw + 'px', height: ih + 'px', transform: `translate(-50%,-50%) rotate(${g.rot}deg)` });
+  const fw = it.w / (g.sw * g.s), fh = it.h / (g.sh * g.s);
+  const fx = 0.5 + (it.cx * g.rx) / (g.sw * g.s), fy = 0.5 + (it.cy * g.ry) / (g.sh * g.s);
+  Object.assign(navRect.style, {
+    width: fw * pw + 'px', height: fh * ph + 'px', left: (fx - fw / 2) * pw + 'px', top: (fy - fh / 2) * ph + 'px',
+  });
+}
+
+function navMove(e) {
+  const it = sel();
+  if (!it || !navDrag) return;
+  const { g, pw, ph } = navGeom(it);
+  const nr = navEl.getBoundingClientRect();
+  const fx = (e.clientX - navDrag.offX - nr.left) / pw;
+  const fy = (e.clientY - navDrag.offY - nr.top) / ph;
+  it.cx = g.rx > EPS ? clamp(((fx - 0.5) * g.sw * g.s) / g.rx, -1, 1) : 0;
+  it.cy = g.ry > EPS ? clamp(((fy - 0.5) * g.sh * g.s) / g.ry, -1, 1) : 0;
+  render();
+}
+
+navEl.addEventListener('pointerdown', (e) => {
+  if (!sel()) return;
+  e.preventDefault();
+  pushHistory();
+  try { navEl.setPointerCapture(e.pointerId); } catch { /* pointer already gone */ }
+  const r = navRect.getBoundingClientRect();
+  const onRect = e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
+  navDrag = {
+    offX: onRect ? e.clientX - (r.left + r.width / 2) : 0,
+    offY: onRect ? e.clientY - (r.top + r.height / 2) : 0,
+  };
+  navMove(e);
+});
+navEl.addEventListener('pointermove', navMove);
+navEl.addEventListener('pointerup', () => { navDrag = null; });
+navEl.addEventListener('pointercancel', () => { navDrag = null; });
 
 /* ---------------- Media library ---------------- */
 
@@ -698,8 +817,7 @@ function dropMediaOnPage(src, page, rect, clientX, clientY) {
   const it = makeItem(src);
   const z = state.zoom;
   it.page = page;
-  const pos = snapPos(it, (clientX - rect.left) / z - it.w / 2, (clientY - rect.top) / z - it.h / 2, page);
-  Object.assign(it, pos);
+  Object.assign(it, snapPos(it, (clientX - rect.left) / z - it.w / 2, (clientY - rect.top) / z - it.h / 2, page));
   clampToSheet(it);
   if (hasProblem(it)) {
     const at = { x: it.x, y: it.y, w: it.w, h: it.h, rot: it.rot, cx: it.cx, cy: it.cy };
@@ -712,7 +830,7 @@ function dropMediaOnPage(src, page, rect, clientX, clientY) {
   render();
 }
 
-/* ---------------- Item actions ---------------- */
+/* ---------------- Photo actions ---------------- */
 
 function duplicateSel() {
   const it = sel();
@@ -751,12 +869,28 @@ function deleteSel() {
   render();
 }
 
+// Sizes in the panel are the nominal photo size; the passepartout extra comes on top.
 function setSelSize(w, h) {
   const it = sel();
   if (!it) return;
   pushHistory();
-  it.w = clamp(w, 5, 5000);
-  it.h = clamp(h, 5, 5000);
+  it.w = clamp(w, 5, 5000) + matOf(it);
+  it.h = clamp(h, 5, 5000) + matOf(it);
+  render();
+}
+
+function setSelMat(mm) {
+  const it = sel();
+  if (!it) return;
+  pushHistory();
+  const d = mm - matOf(it);
+  it.w += d;
+  it.h += d;
+  it.x -= d / 2;
+  it.y -= d / 2;
+  it.mat = mm;
+  if (mm) state.matDefault = mm;
+  clampToSheet(it);
   render();
 }
 
@@ -780,14 +914,21 @@ function applySizeToAll() {
   const it = sel();
   if (!it) return;
   pushHistory();
-  const long = Math.max(it.w, it.h), short = Math.min(it.w, it.h);
+  const nm = nominal(it);
+  const long = Math.max(nm.w, nm.h), short = Math.min(nm.w, nm.h);
   for (const o of state.items) {
-    const im = images.get(o.src);
-    const landscape = Math.abs(o.w - o.h) > EPS ? o.w > o.h : (o.rot % 180 ? im.h > im.w : im.w > im.h);
-    o.w = landscape ? long : short;
-    o.h = landscape ? short : long;
+    const landscape = isLandscape(o);
+    o.w = (landscape ? long : short) + matOf(o);
+    o.h = (landscape ? short : long) + matOf(o);
   }
   autoArrange(null, false);
+}
+
+function setSelZoom(z) {
+  const it = sel();
+  if (!it) return;
+  it.zoom = clamp(z, 1, 5);
+  render();
 }
 
 /* ---------------- Sheet actions ---------------- */
@@ -964,7 +1105,7 @@ function openStartDialog() {
   start.w = state.sheet.w;
   start.h = state.sheet.h;
   $('startPresets').innerHTML = PAPERS.filter((p) => p[1]).map(([name, w, h]) =>
-    `<button type="button" class="preset" data-name="${name}"><b>${name}</b><span>${fmt(w)} × ${fmt(h)} mm</span></button>`).join('');
+    `<button type="button" class="preset" data-name="${name}">${paperIcon(w, h, 24)}<span><b>${name}</b><small>${fmt(w)} × ${fmt(h)} mm</small></span></button>`).join('');
   syncStart();
   $('startDialog').showModal();
 }
@@ -1030,7 +1171,7 @@ function pageUnder(x, y) {
 
 function autoScroll(clientY) {
   const r = pagesEl.getBoundingClientRect();
-  const bottom = r.bottom - (isMobile() ? 70 : 0);
+  const bottom = r.bottom - (isMobile() ? 86 : 0);
   if (clientY < r.top + 50) pagesEl.scrollTop -= 16;
   else if (clientY > bottom - 50) pagesEl.scrollTop += 16;
 }
@@ -1060,15 +1201,20 @@ function clampToSheet(it) {
 
 // --- placed photos ---
 pagesEl.addEventListener('pointerdown', (e) => {
-  if (e.button !== 0 || e.target.closest('.page-head, #addPage')) return;
+  if (e.button !== 0 || !e.isPrimary || e.target.closest('.page-head, #addPage')) return;
   const el = e.target.closest('.item');
   if (!el) {
     if (isMobile()) setDrawer(false);
     if (state.selected !== null) { state.selected = null; state.cropMode = false; render(); }
     return;
   }
-  e.preventDefault();
   const it = state.items.find((i) => i.id === +el.dataset.id);
+  // On touch, an unselected photo lets the finger pan the document; a tap selects it.
+  if (e.pointerType === 'touch' && state.selected !== it.id) {
+    tap = { id: it.id, x: e.clientX, y: e.clientY };
+    return;
+  }
+  e.preventDefault();
   if (state.selected !== it.id) { state.selected = it.id; state.cropMode = false; }
   if (!isMobile()) setTab('settings');
   const r = el.getBoundingClientRect();
@@ -1140,6 +1286,7 @@ function endMediaDrag() {
 }
 
 window.addEventListener('pointermove', (e) => {
+  if (tap && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) > 10) tap = null;
   if (mdrag) {
     mdrag.x = e.clientX;
     mdrag.y = e.clientY;
@@ -1150,7 +1297,7 @@ window.addEventListener('pointermove', (e) => {
     autoScroll(e.clientY);
     return;
   }
-  if (!drag) return;
+  if (!drag || !e.isPrimary) return;
   const { it } = drag;
   const z = state.zoom;
   if (!drag.moved) {
@@ -1179,6 +1326,17 @@ window.addEventListener('pointermove', (e) => {
 });
 
 window.addEventListener('pointerup', (e) => {
+  if (tap) {
+    const t = tap;
+    tap = null;
+    if (Math.hypot(e.clientX - t.x, e.clientY - t.y) < 10 && state.items.some((i) => i.id === t.id)) {
+      state.selected = t.id;
+      state.cropMode = false;
+      render();
+      setTab('settings', true);
+    }
+    return;
+  }
   if (mdrag) {
     const d = mdrag;
     const target = d.started ? pageUnder(e.clientX, e.clientY) : null;
@@ -1188,7 +1346,7 @@ window.addEventListener('pointerup', (e) => {
     if (page >= 0) dropMediaOnPage(d.src, page, rect, e.clientX, e.clientY);
     return;
   }
-  if (!drag) return;
+  if (!drag || !e.isPrimary) return;
   const { moved } = drag;
   drag = null;
   if (moved) { compactPages(); render(); }
@@ -1196,10 +1354,39 @@ window.addEventListener('pointerup', (e) => {
 });
 
 window.addEventListener('pointercancel', () => {
-  if (mdrag && !mdrag.armed) mdrag = null;
+  tap = null;
+  if (mdrag && !mdrag.armed) { clearTimeout(mdrag.timer); mdrag = null; }
   else endMediaDrag();
   if (drag) { drag = null; compactPages(); render(); }
 });
+
+// --- two-finger pinch zoom and pan on touch screens ---
+const touchInfo = (t) => ({
+  d: Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY),
+  x: (t[0].clientX + t[1].clientX) / 2,
+  y: (t[0].clientY + t[1].clientY) / 2,
+});
+pagesEl.addEventListener('touchstart', (e) => {
+  if (e.touches.length !== 2 || mdrag) return;
+  e.preventDefault();
+  tap = null;
+  if (drag) {
+    if (drag.moved) restore(undoStack.pop());
+    drag = null;
+  }
+  pinch = touchInfo(e.touches);
+}, { passive: false });
+pagesEl.addEventListener('touchmove', (e) => {
+  if (!pinch || e.touches.length !== 2) return;
+  e.preventDefault();
+  const now = touchInfo(e.touches);
+  pagesEl.scrollLeft -= now.x - pinch.x;
+  pagesEl.scrollTop -= now.y - pinch.y;
+  if (pinch.d > 0) setZoom((state.zoom * now.d) / pinch.d, now.x, now.y);
+  pinch = now;
+}, { passive: false });
+pagesEl.addEventListener('touchend', (e) => { if (e.touches.length < 2) pinch = null; });
+pagesEl.addEventListener('touchcancel', () => { pinch = null; });
 
 pagesEl.addEventListener('dblclick', (e) => {
   const el = e.target.closest('.item');
@@ -1224,7 +1411,7 @@ let lastWheel = 0;
 pagesEl.addEventListener('wheel', (e) => {
   if (e.ctrlKey || e.metaKey) {
     e.preventDefault();
-    setZoom(state.zoom * Math.exp(-e.deltaY * 0.0015));
+    setZoom(state.zoom * Math.exp(-e.deltaY * 0.0015), e.clientX, e.clientY);
     return;
   }
   const it = sel();
@@ -1232,8 +1419,7 @@ pagesEl.addEventListener('wheel', (e) => {
   e.preventDefault();
   if (Date.now() - lastWheel > 600) pushHistory();
   lastWheel = Date.now();
-  it.zoom = clamp(it.zoom * Math.exp(-e.deltaY * 0.0015), 1, 5);
-  render();
+  setSelZoom(it.zoom * Math.exp(-e.deltaY * 0.0015));
 }, { passive: false });
 
 /* ---------------- Keyboard, file drop, paste ---------------- */
@@ -1343,10 +1529,12 @@ function bindPanel() {
   $('defW').onchange = () => { state.defaultSize.w = clamp(numOr('defW', 100), 5, 5000); syncSheetInputs(); saveSettings(); };
   $('defH').onchange = () => { state.defaultSize.h = clamp(numOr('defH', 150), 5, 5000); syncSheetInputs(); saveSettings(); };
 
-  $('sheetList').onclick = (e) => {
+  const listClick = (e) => {
     const b = e.target.closest('button[data-act]');
     if (b) pageAction(b.dataset.act, +b.dataset.page);
   };
+  $('sheetList').onclick = listClick;
+  $('printList').onclick = listClick;
   $('addPageBtn').onclick = addPage;
   $('arrangeBtn').onclick = () => (state.items.length ? autoArrange() : toast('Legg bilder på arkene først'));
   $('allowRotate').onchange = (e) => { state.allowRotate = e.target.checked; saveSettings(); };
@@ -1368,20 +1556,28 @@ function bindPanel() {
     const it = sel();
     const p = SIZES.find((q) => q[0] === e.target.value);
     if (!it || !p[1]) return;
-    const im = images.get(it.src);
-    const landscape = Math.abs(it.w - it.h) > EPS ? it.w > it.h : (it.rot % 180 ? im.h > im.w : im.w > im.h);
-    setSelSize(...orient(p[1], p[2], landscape));
+    setSelSize(...orient(p[1], p[2], isLandscape(it)));
   };
-  $('selW').onchange = () => { const it = sel(); if (it) setSelSize(numOr('selW', it.w), it.h); };
-  $('selH').onchange = () => { const it = sel(); if (it) setSelSize(it.w, numOr('selH', it.h)); };
-  $('selSwap').onclick = () => { const it = sel(); if (it) setSelSize(it.h, it.w); };
+  $('selW').onchange = () => { const it = sel(); if (it) setSelSize(numOr('selW', nominal(it).w), nominal(it).h); };
+  $('selH').onchange = () => { const it = sel(); if (it) setSelSize(nominal(it).w, numOr('selH', nominal(it).h)); };
+  $('selSwap').onclick = () => { const it = sel(); if (it) setSelSize(nominal(it).h, nominal(it).w); };
+  $('selMat').onchange = (e) => setSelMat(e.target.checked ? state.matDefault || 5 : 0);
+  $('selMatMm').onchange = () => {
+    const it = sel();
+    if (it) setSelMat(clamp(numOr('selMatMm', matOf(it)), 0, 50));
+  };
   $('selZoom').onpointerdown = () => pushHistory();
-  $('selZoom').oninput = (e) => { const it = sel(); if (it) { it.zoom = +e.target.value; render(); } };
+  $('selZoom').oninput = (e) => setSelZoom(+e.target.value);
+  $('selZoomIn').onclick = () => { if (sel()) { pushHistory(); setSelZoom(sel().zoom + 0.25); } };
+  $('selZoomOut').onclick = () => { if (sel()) { pushHistory(); setSelZoom(sel().zoom - 0.25); } };
   $('selCrop').onclick = () => {
-    if (!sel()) return;
+    const it = sel();
+    if (!it) return;
     state.cropMode = !state.cropMode;
     render();
-    if (state.cropMode && isMobile()) setDrawer(false);
+    if (!state.cropMode) return;
+    if (isMobile()) setDrawer(false);
+    itemEls.get(it.id)?.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' });
   };
   $('selRotate').onclick = () => { const it = sel(); if (it) { pushHistory(); rotateFrame(it); render(); } };
   $('selResetCrop').onclick = () => {
@@ -1397,9 +1593,17 @@ function bindPanel() {
   $('selApplyAll').onclick = applySizeToAll;
   $('selDelete').onclick = deleteSel;
 
-  $('dpi').onchange = (e) => { state.dpi = +e.target.value; saveSettings(); };
+  $('dpiSeg').onclick = (e) => {
+    const b = e.target.closest('[data-dpi]');
+    if (!b) return;
+    state.dpi = +b.dataset.dpi;
+    syncSheetInputs();
+    saveSettings();
+  };
   $('printBtn').onclick = () => doPrint();
   $('pdfBtn').onclick = () => doPdf();
+  $('undoBtn').onclick = undo;
+  $('redoBtn').onclick = redo;
   $('zoomIn').onclick = () => setZoom(state.zoom * 1.25);
   $('zoomOut').onclick = () => setZoom(state.zoom / 1.25);
   $('zoomFit').onclick = zoomFit;
@@ -1409,8 +1613,10 @@ function bindPanel() {
     for (const img of root.querySelectorAll('img')) URL.revokeObjectURL(img.src);
     root.innerHTML = '';
   });
+  window.addEventListener('resize', () => { if (sel()) updatePanel(); });
 }
 
+hydrateIcons();
 loadSettings();
 bindPanel();
 bindStartDialog();

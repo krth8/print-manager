@@ -1,0 +1,77 @@
+/*
+  Print Manager theme.
+  Every colour, radius, shadow and font used by style.css lives here,
+  so the whole look can be changed from this one file.
+*/
+:root {
+  /* Typography */
+  --font: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --fs-xs: 11px;
+  --fs-sm: 12px;
+  --fs-md: 13px;
+  --fs-lg: 15px;
+  --fs-xl: 20px;
+
+  /* Surfaces */
+  --bg: #eceef4;
+  --canvas: #e6e8ef;
+  --canvas-dot: #cfd3df;
+  --panel: #f7f7fb;
+  --surface: #ffffff;
+  --surface-2: #f2f3f8;
+  --surface-3: #e7e9f1;
+  --border: #e3e5ee;
+  --border-strong: #cdd1dd;
+  --paper: #ffffff;
+
+  /* Text */
+  --text: #1c1f2e;
+  --text-2: #555b6e;
+  --text-3: #8a90a2;
+  --text-inv: #ffffff;
+
+  /* Accent */
+  --accent: #6258e8;
+  --accent-hover: #5147d6;
+  --accent-soft: #eeecff;
+  --accent-soft-2: #e1ddff;
+  --accent-text: #4a3fd1;
+  --accent-ring: rgba(98, 88, 232, 0.28);
+  --logo-gradient: linear-gradient(135deg, #9a8cff 0%, #6258e8 55%, #4f8cf0 100%);
+
+  /* Pastel pairs for pills, badges and card chips */
+  --mint-bg: #dcf5e7;   --mint-fg: #15784a;
+  --sky-bg: #deedff;    --sky-fg: #2160b8;
+  --lemon-bg: #fff1c2;  --lemon-fg: #875b00;
+  --rose-bg: #ffe1e5;   --rose-fg: #bf2843;
+  --lilac-bg: #ede4ff;  --lilac-fg: #6a3ecf;
+  --peach-bg: #ffe7d6;  --peach-fg: #ae501a;
+
+  /* Canvas states */
+  --selection: var(--accent);
+  --problem: #e5484d;
+  --crop-dim: rgba(14, 15, 28, 0.86);
+  --crop-frame: #ffffff;
+  --crop-grid: rgba(255, 255, 255, 0.45);
+  --sheet-margin: rgba(98, 88, 232, 0.28);
+
+  /* Shape */
+  --r-sm: 8px;
+  --r-md: 10px;
+  --r-lg: 14px;
+  --r-xl: 20px;
+  --r-pill: 999px;
+  --ctl-h: 36px;
+  --panel-w: 340px;
+
+  /* Depth */
+  --shadow-sm: 0 1px 2px rgba(22, 24, 45, 0.06), 0 1px 3px rgba(22, 24, 45, 0.04);
+  --shadow-md: 0 6px 20px rgba(22, 24, 45, 0.08), 0 1px 3px rgba(22, 24, 45, 0.05);
+  --shadow-lg: 0 24px 60px rgba(22, 24, 45, 0.2);
+  --shadow-page: 0 1px 2px rgba(22, 24, 45, 0.08), 0 10px 30px rgba(22, 24, 45, 0.1);
+  --backdrop: rgba(20, 22, 40, 0.4);
+  --toast-bg: #1c1f2e;
+
+  /* Motion */
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
