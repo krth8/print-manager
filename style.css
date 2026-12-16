@@ -434,3 +434,30 @@ kbd { display: inline-block; padding: 1px 6px; border-radius: 5px; background: v
   .pp:last-child { break-after: auto; page-break-after: auto; }
   .pp img { width: 100%; height: 100%; display: block; }
 }
+
+/* ---------------- Printer (Docker version) ---------------- */
+.row.center { align-items: center; }
+.switch.grow { flex: 1; }
+.field.copies { flex: none; width: 84px; }
+.inks { display: flex; gap: 6px; }
+.ink { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 3px; font-size: var(--fs-xs); color: var(--text-2); }
+.ink-bar { width: 100%; max-width: 26px; height: 42px; border-radius: 6px; background: var(--surface-2); overflow: hidden; display: flex; align-items: flex-end; box-shadow: inset 0 0 0 1px var(--border); }
+.ink-bar i { display: block; width: 100%; border-radius: 0 0 6px 6px; }
+.ink span { font-weight: 600; }
+.ink small { color: var(--text-3); font-size: 10px; }
+.ink.low span, .ink.low small { color: var(--rose-fg); }
+.trays { display: flex; flex-direction: column; gap: 6px; }
+.tray { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-radius: var(--r-md); background: var(--surface-2); }
+.tray span { display: flex; flex-direction: column; min-width: 0; }
+.tray b { font-size: var(--fs-sm); font-weight: 600; }
+.tray small { font-size: var(--fs-xs); color: var(--text-3); }
+.plan { display: flex; flex-direction: column; gap: 6px; }
+.plan-row { display: flex; flex-direction: column; gap: 3px; padding: 8px 10px; border-radius: var(--r-md); background: var(--surface-2); font-size: var(--fs-sm); }
+.plan-row b { font-weight: 600; }
+.plan-row span { color: var(--text-2); }
+.plan-row small { display: flex; gap: 5px; align-items: flex-start; font-size: var(--fs-xs); color: var(--text-3); line-height: 1.4; }
+.plan-row small .ic { width: 12px; height: 12px; flex: none; margin-top: 1px; }
+.plan-row small.warn { color: var(--lemon-fg); }
+#printerBody { display: flex; flex-direction: column; gap: 12px; }
+#printerBody[hidden] { display: none; }
+#systemPrintBtn { align-self: center; }

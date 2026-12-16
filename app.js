@@ -355,6 +355,7 @@ function setTab(tab, openDrawer = false) {
   document.querySelectorAll('.tab-panel').forEach((p) => { p.hidden = p.dataset.panel !== tab; });
   if (openDrawer) setDrawer(true);
   updatePanel();
+  if (tab === 'print') window.onPrintTab?.();
 }
 function setDrawer(open) {
   $('panel').classList.toggle('open', open);
@@ -472,6 +473,7 @@ function render() {
   updatePanel();
   updateStatus();
   saveSettings();
+  window.afterRender?.();
 }
 
 function placementCounts() {
@@ -1112,8 +1114,13 @@ function renderPageCanvas(page, dpi) {
 
 const nextFrame = () => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
 
+// Straight to the printer when the app runs from the Print Manager server, else the browser's print dialog.
+function doPrint(pages = pagesWithItems()) {
+  return window.printerReady?.() ? directPrint(pages) : systemPrint(pages);
+}
+
 // Each sheet gets its own named @page so sheets of different sizes can share one job.
-async function doPrint(pages = pagesWithItems()) {
+async function systemPrint(pages = pagesWithItems()) {
   pages = pages.filter(pageHasItems);
   if (!pages.length) return toast('Legg bilder på arkene først');
   const root = $('print-root');

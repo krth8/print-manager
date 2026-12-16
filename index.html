@@ -209,6 +209,38 @@
 
       <!-- ============ UTSKRIFT ============ -->
       <div class="tab-panel" data-panel="print" hidden>
+        <div class="card" id="printerCard" hidden>
+          <div class="card-head">
+            <span class="chip sky"><i data-i="printer"></i></span>
+            <h2 id="printerName">Printer</h2>
+            <span id="printerState" class="pill"></span>
+            <button class="icon-btn sm" id="printerRefresh" title="Oppdater status"><i data-i="refresh"></i></button>
+          </div>
+          <p class="hint" id="printerError" hidden></p>
+          <div id="printerBody">
+            <div id="printerInks" class="inks"></div>
+            <div id="printerTrays" class="trays"></div>
+            <div class="field"><span>Forhåndsinnstilling</span>
+              <div class="row">
+                <select id="pPreset"></select>
+                <button class="icon-btn" id="pPresetSave" title="Lagre innstillingene som forhåndsinnstilling"><i data-i="save"></i></button>
+                <button class="icon-btn danger" id="pPresetDelete" title="Slett forhåndsinnstillingen"><i data-i="trash"></i></button>
+              </div>
+            </div>
+            <div class="row">
+              <label class="field"><span>Papirtype</span><select id="pType"></select></label>
+              <label class="field"><span>Skuff</span><select id="pSource"></select></label>
+            </div>
+            <div class="field"><span>Kvalitet</span><div class="seg" id="pQuality"></div></div>
+            <div class="field"><span>Farge</span><div class="seg" id="pColor"></div></div>
+            <div class="row center">
+              <label class="switch grow"><input type="checkbox" id="pBorderless"><span class="track"></span><span>Uten kant</span></label>
+              <label class="field copies"><span>Kopier</span><input type="number" id="pCopies" min="1" max="99" step="1"></label>
+            </div>
+            <div id="pPlan" class="plan"></div>
+          </div>
+        </div>
+
         <div class="card">
           <div class="card-head">
             <span class="chip mint"><i data-i="printer"></i></span>
@@ -226,6 +258,7 @@
             <button class="btn primary" id="printBtn"><i data-i="printer"></i>Skriv ut alle</button>
             <button class="btn tonal" id="pdfBtn"><i data-i="download"></i>PDF av alle</button>
           </div>
+          <button class="btn ghost sm" id="systemPrintBtn" hidden><i data-i="printer"></i>Bruk nettleserens utskriftsdialog</button>
         </div>
 
         <div class="card">
@@ -236,7 +269,7 @@
           <div id="printList" class="sheet-list"></div>
         </div>
 
-        <div class="tip lemon">
+        <div class="tip lemon" id="printTip">
           <i data-i="info"></i>
           <div><b>Riktig størrelse på papiret</b><br>Velg «Faktisk størrelse» / 100 % og samme papirformat i utskriftsdialogen.</div>
         </div>
@@ -285,5 +318,6 @@
 
 <script src="icons.js"></script>
 <script src="app.js"></script>
+<script src="printer.js"></script>
 </body>
 </html>

@@ -2,7 +2,7 @@
 
 // Bump when the list of shell files changes. Content updates are picked up
 // automatically because app files are served network-first.
-const VERSION = 'pm-v4';
+const VERSION = 'pm-v5';
 const SHARE_CACHE = 'pm-share';
 const JSPDF = 'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js';
 const PDFJS = [
@@ -17,6 +17,7 @@ const SHELL = [
   './style.css',
   './icons.js',
   './app.js',
+  './printer.js',
   './manifest.webmanifest',
   './icons/icon-192.png',
   './icons/icon-512.png',
@@ -54,6 +55,8 @@ self.addEventListener('fetch', (event) => {
     return;
   }
   if (req.method !== 'GET') return;
+  // Printer API (Docker version): always live, never cached.
+  if (url.origin === self.location.origin && url.pathname.includes('/api/')) return;
 
   if (url.origin === self.location.origin) {
     event.respondWith(networkFirst(req));

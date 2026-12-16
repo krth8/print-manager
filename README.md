@@ -48,6 +48,35 @@ Print Manager kan installeres som app og virker uten nett etter første besøk.
 
 Velg **faktisk størrelse / 100 % skalering** og samme papirformat i utskriftsdialogen, ellers blir målene feil.
 
+## Docker: skriv ut rett til printeren
+
+Docker-versjonen har en liten server som snakker IPP med printeren. Da styrer appen selv papirtype, skuff, kvalitet, farge, kantløst og antall kopier, og du slipper utskriftsdialogen.
+
+Under **Utskrift** får du da et printerkort med:
+
+- status, blekknivå og hva som ligger i hver skuff (printeren melder det selv)
+- papirtype, skuff, kvalitet, farge, uten kant og kopier
+- forhåndsinnstillinger som deles mellom alle enheter
+- en plan per ark som viser hvilken skuff og papirtype arket får, og varsler hvis papiret i skuffen ikke passer
+
+Med skuff **Automatisk** velger appen skuffen der arkets størrelse ligger. Med papirtype **Som i skuffen** brukes papirtypen printeren melder for den skuffen. Liggende ark roteres til stående før de sendes.
+
+```bash
+docker compose up -d   # se docker-compose.yml
+```
+
+| Variabel | Standard | Forklaring |
+|---|---|---|
+| `PRINTER_URI` | – | IPP-adressen til printeren, f.eks. `ipps://192.168.0.104:631/ipp/print` |
+| `PORT` | `8080` | Port i containeren |
+| `DATA_DIR` | `/data` | Her lagres forhåndsinnstillingene |
+
+Imaget bygges av GitHub Actions til `ghcr.io/krth8/print-manager:latest` ved hver push til `main`. Uten server (GitHub Pages) er printerkortet skjult, og utskrift går via nettleseren som før.
+
+Kjør serveren lokalt uten Docker: `PRINTER_URI=ipps://<ip>:631/ipp/print node server/server.js`, og åpne http://localhost:8080.
+
+**Begrensninger:** Epsons egne fargevalg (PhotoEnhance, metning, ICC-profiler) finnes bare i Windows-driveren og kan ikke settes over IPP. Printeren må være våken. Sover den helt, trykker du på en knapp på den.
+
 ## Utseende
 
 Alle farger, pastelltoner, radier, skygger og fonter ligger som variabler i `theme.css`. `style.css` bruker bare disse variablene, så hele utseendet kan endres fra én fil.
@@ -61,6 +90,8 @@ Ren HTML, CSS og JavaScript uten byggesteg:
 - `style.css` – komponenter
 - `icons.js` – SVG-ikoner
 - `app.js` – logikk
+- `printer.js` – direkte utskrift via serveren (Docker-versjonen)
+- `server/` – Node-server uten avhengigheter: statiske filer, IPP-klient og API
 
 Kjør en statisk server i mappen:
 

@@ -1,0 +1,13 @@
+# Print Manager with direct printing. Set PRINTER_URI to your printer's IPP address.
+# Most network printers answer on ipps://<ip>:631/ipp/print (the Epson XP series needs ipps, not ipp).
+services:
+  print-manager:
+    image: ghcr.io/krth8/print-manager:latest
+    container_name: print-manager
+    restart: unless-stopped
+    ports:
+      - "8095:8080"
+    environment:
+      PRINTER_URI: ${PRINTER_URI:-ipps://192.168.0.104:631/ipp/print}
+    volumes:
+      - ./data:/data
