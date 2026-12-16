@@ -59,7 +59,7 @@ Under **Utskrift** får du da et printerkort med:
 - forhåndsinnstillinger som deles mellom alle enheter
 - en plan per ark som viser hvilken skuff og papirtype arket får, og varsler hvis papiret i skuffen ikke passer
 
-Med skuff **Automatisk** velger appen skuffen der arkets størrelse ligger. Med papirtype **Som i skuffen** brukes papirtypen printeren melder for den skuffen. Liggende ark roteres til stående før de sendes.
+Med skuff **Automatisk** velger appen skuffen der arkets størrelse ligger. Med papirtype **Som i skuffen** brukes papirtypen printeren melder for den skuffen. Liggende ark roteres til stående før de sendes. Arkene sendes alltid i 360 DPI, som er printerens egen oppløsning. DPI-valget i appen gjelder bare PDF og nettleserens utskriftsdialog.
 
 ```bash
 docker compose up -d   # se docker-compose.yml
