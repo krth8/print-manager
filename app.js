@@ -760,22 +760,34 @@ const isPdf = (f) => f.type === 'application/pdf' || /\.pdf$/i.test(f.name || ''
 let pdfJsPromise;
 function loadPdfJs() {
   pdfJsPromise ||= new Promise((resolve, reject) => {
-    const s = document.createElement('script');
-    s.src = PDFJS + 'pdf.min.js';
-    s.onload = () => {
+    const load = (file) => new Promise((ok, fail) => {
+      const s = document.createElement('script');
+      s.src = PDFJS + file;
+      s.onload = ok;
+      s.onerror = () => fail(new Error('Kunne ikke laste PDF-leseren'));
+      document.head.appendChild(s);
+    });
+    // The worker script is loaded on the page too, so pdf.js runs without a
+    // cross-origin Web Worker (which some browsers and the offline cache block).
+    load('pdf.min.js').then(() => load('pdf.worker.min.js')).then(() => {
       window.pdfjsLib.GlobalWorkerOptions.workerSrc = PDFJS + 'pdf.worker.min.js';
       resolve(window.pdfjsLib);
-    };
-    s.onerror = () => { pdfJsPromise = null; reject(new Error('Kunne ikke laste PDF-leseren')); };
-    document.head.appendChild(s);
+    }, (e) => { pdfJsPromise = null; reject(e); });
   });
-  return pdfJsPromise;
+  return withTimeout(pdfJsPromise, 30000, 'PDF-leseren svarte ikke');
+}
+
+function withTimeout(promise, ms, msg) {
+  return new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error(msg)), ms);
+    promise.then((v) => { clearTimeout(t); resolve(v); }, (e) => { clearTimeout(t); reject(e); });
+  });
 }
 
 // Renders every page of a PDF to a PNG file (300 DPI, capped), one per page.
 async function pdfToImages(f, onPage) {
   const lib = await loadPdfJs();
-  const doc = await lib.getDocument({ data: await f.arrayBuffer() }).promise;
+  const doc = await withTimeout(lib.getDocument({ data: await f.arrayBuffer() }).promise, 30000, 'PDF-en kunne ikke åpnes');
   const base = (f.name || 'dokument').replace(/\.pdf$/i, '');
   const out = [];
   try {
@@ -791,7 +803,7 @@ async function pdfToImages(f, onPage) {
       const ctx = c.getContext('2d');
       ctx.fillStyle = '#fff';
       ctx.fillRect(0, 0, c.width, c.height);
-      await page.render({ canvasContext: ctx, viewport: vp }).promise;
+      await withTimeout(page.render({ canvasContext: ctx, viewport: vp }).promise, 60000, `Side ${n} tok for lang tid`);
       page.cleanup();
       const blob = await new Promise((r) => c.toBlob(r, 'image/png'));
       c.width = c.height = 0;
@@ -809,7 +821,7 @@ async function addFiles(files, place) {
   const pdfs = all.filter(isPdf);
   let list = all.filter((f) => f.type.startsWith('image/'));
   if (!list.length && !pdfs.length) return;
-  let failed = 0;
+  let failed = 0, pdfError = '';
   for (const f of pdfs) {
     try {
       const pages = await pdfToImages(f, (n, total) => toast(`Leser PDF ${f.name ? `«${f.name}» ` : ''}side ${n} av ${total} …`, 0));
@@ -817,9 +829,10 @@ async function addFiles(files, place) {
     } catch (e) {
       console.error(e);
       failed++;
+      pdfError = e?.message || String(e);
     }
   }
-  if (!list.length) return toast(failed ? 'PDF-en kunne ikke leses' : 'Fant ingen sider i PDF-en', 4500);
+  if (!list.length) return toast(failed ? `PDF-en kunne ikke leses: ${pdfError}` : 'Fant ingen sider i PDF-en', 6000);
   toast(`Leser ${plural(list.length, 'bilde', 'bilder')} …`, 0);
   pushHistory();
   let added = 0, last = null;

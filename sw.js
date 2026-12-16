@@ -2,7 +2,7 @@
 
 // Bump when the list of shell files changes. Content updates are picked up
 // automatically because app files are served network-first.
-const VERSION = 'pm-v3';
+const VERSION = 'pm-v4';
 const SHARE_CACHE = 'pm-share';
 const JSPDF = 'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js';
 const PDFJS = [
@@ -65,7 +65,8 @@ self.addEventListener('fetch', (event) => {
 async function networkFirst(req) {
   const cache = await caches.open(VERSION);
   try {
-    const res = await withTimeout(fetch(req), 4000);
+    // no-cache: revalidate with the server so the HTTP cache never serves a stale app.js next to a fresh index.html.
+    const res = await withTimeout(fetch(req, { cache: 'no-cache' }), 4000);
     if (res.ok) cache.put(req, res.clone());
     return res;
   } catch {
