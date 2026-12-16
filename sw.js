@@ -2,9 +2,13 @@
 
 // Bump when the list of shell files changes. Content updates are picked up
 // automatically because app files are served network-first.
-const VERSION = 'pm-v2';
+const VERSION = 'pm-v3';
 const SHARE_CACHE = 'pm-share';
 const JSPDF = 'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js';
+const PDFJS = [
+  'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js',
+  'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js',
+];
 
 const SHELL = [
   './',
@@ -25,8 +29,10 @@ self.addEventListener('install', (event) => {
   event.waitUntil((async () => {
     const cache = await caches.open(VERSION);
     await cache.addAll(SHELL);
-    // Optional: lets PDF export work offline. Not fatal if the CDN is unreachable.
-    try { await cache.put(JSPDF, await fetch(new Request(JSPDF, { mode: 'no-cors' }))); } catch { /* ignore */ }
+    // Optional libraries (PDF export and PDF import) so they work offline. Not fatal if the CDN is unreachable.
+    await Promise.all([JSPDF, ...PDFJS].map(async (u) => {
+      try { await cache.put(u, await fetch(new Request(u, { mode: 'no-cors' }))); } catch { /* ignore */ }
+    }));
     await self.skipWaiting();
   })());
 });

@@ -749,13 +749,80 @@ async function importFile(f) {
   return src;
 }
 
+/* ---------------- PDF import ---------------- */
+
+const PDFJS = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/';
+const PDF_DPI = 300;
+const PDF_MAX_PX = 7000;
+
+const isPdf = (f) => f.type === 'application/pdf' || /\.pdf$/i.test(f.name || '');
+
+let pdfJsPromise;
+function loadPdfJs() {
+  pdfJsPromise ||= new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = PDFJS + 'pdf.min.js';
+    s.onload = () => {
+      window.pdfjsLib.GlobalWorkerOptions.workerSrc = PDFJS + 'pdf.worker.min.js';
+      resolve(window.pdfjsLib);
+    };
+    s.onerror = () => { pdfJsPromise = null; reject(new Error('Kunne ikke laste PDF-leseren')); };
+    document.head.appendChild(s);
+  });
+  return pdfJsPromise;
+}
+
+// Renders every page of a PDF to a PNG file (300 DPI, capped), one per page.
+async function pdfToImages(f, onPage) {
+  const lib = await loadPdfJs();
+  const doc = await lib.getDocument({ data: await f.arrayBuffer() }).promise;
+  const base = (f.name || 'dokument').replace(/\.pdf$/i, '');
+  const out = [];
+  try {
+    for (let n = 1; n <= doc.numPages; n++) {
+      onPage?.(n, doc.numPages);
+      const page = await doc.getPage(n);
+      const v1 = page.getViewport({ scale: 1 });
+      const scale = Math.min(PDF_DPI / 72, PDF_MAX_PX / Math.max(v1.width, v1.height));
+      const vp = page.getViewport({ scale });
+      const c = document.createElement('canvas');
+      c.width = Math.round(vp.width);
+      c.height = Math.round(vp.height);
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(0, 0, c.width, c.height);
+      await page.render({ canvasContext: ctx, viewport: vp }).promise;
+      page.cleanup();
+      const blob = await new Promise((r) => c.toBlob(r, 'image/png'));
+      c.width = c.height = 0;
+      if (blob) out.push(new File([blob], doc.numPages > 1 ? `${base} – side ${n}.png` : `${base}.png`, { type: 'image/png' }));
+    }
+  } finally {
+    doc.destroy();
+  }
+  return out;
+}
+
 // place = true: also put the photos on the sheets (dropping onto the canvas / pasting).
 async function addFiles(files, place) {
-  const list = [...files].filter((f) => f.type.startsWith('image/'));
-  if (!list.length) return;
+  const all = [...files];
+  const pdfs = all.filter(isPdf);
+  let list = all.filter((f) => f.type.startsWith('image/'));
+  if (!list.length && !pdfs.length) return;
+  let failed = 0;
+  for (const f of pdfs) {
+    try {
+      const pages = await pdfToImages(f, (n, total) => toast(`Leser PDF ${f.name ? `«${f.name}» ` : ''}side ${n} av ${total} …`, 0));
+      list.push(...pages);
+    } catch (e) {
+      console.error(e);
+      failed++;
+    }
+  }
+  if (!list.length) return toast(failed ? 'PDF-en kunne ikke leses' : 'Fant ingen sider i PDF-en', 4500);
   toast(`Leser ${plural(list.length, 'bilde', 'bilder')} …`, 0);
   pushHistory();
-  let added = 0, failed = 0, last = null;
+  let added = 0, last = null;
   for (const f of list) {
     const src = await importFile(f);
     if (!src) { failed++; continue; }
