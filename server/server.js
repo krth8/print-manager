@@ -128,7 +128,9 @@ async function printJob(q, jpeg) {
 
   const job = [
     [T.begCollection, 'media-col', mediaCol],
-    [T.keyword, 'print-scaling', 'none'],
+    // Borderless: stretch the sheet over the whole paper, whatever resolution the printer assumes.
+    // With a border: place it at the JPEG's own resolution (the app sends 360 DPI with the DPI in the file).
+    [T.keyword, 'print-scaling', margin === 0 ? 'fill' : 'none'],
     [T.integer, 'copies', Math.max(1, Math.min(c.maxCopies, Math.round(+q.copies || 1)))],
   ];
   if (c.qualities.includes(+q.quality)) job.push([T.enum, 'print-quality', +q.quality]);

@@ -24,6 +24,9 @@ const INK_LABEL = { black: 'BK', cyan: 'C', magenta: 'M', yellow: 'Y', 'light cy
 const JOB_DONE = new Set(['completed', 'canceled', 'aborted']);
 const MAX_JPEG = 16 * 1024 * 1024 - 64 * 1024; // the printer's limit, with a little room
 const MAX_PX = 15000;
+// With a border the printer places the image at its own resolution. Sending the printer's native
+// 360 DPI (and saying so in the file) gives the exact size whether it reads the file's DPI or assumes 360.
+const BORDERED_DPI = 360;
 
 const DEFAULT_PRESETS = [
   { name: 'Automatisk', type: 'auto', source: 'auto', quality: 5, color: 'color', borderless: false },
@@ -244,10 +247,22 @@ function renderPlan() {
 
 /* ---------------- Printing ---------------- */
 
+// Writes the resolution into the JPEG's JFIF header (browsers leave it as "no unit, 1:1").
+async function withDpi(blob, dpi) {
+  const b = new Uint8Array(await blob.arrayBuffer());
+  const jfif = b[2] === 0xff && b[3] === 0xe0 && String.fromCharCode(...b.subarray(6, 10)) === 'JFIF';
+  if (!jfif) return blob;
+  const d = Math.round(dpi);
+  b[13] = 1; // dots per inch
+  b[14] = d >> 8; b[15] = d & 255;
+  b[16] = d >> 8; b[17] = d & 255;
+  return new Blob([b], { type: 'image/jpeg' });
+}
+
 // Renders a sheet as a portrait JPEG (the printer feeds paper portrait) that fits the printer's limits.
-async function sheetJpeg(page) {
+async function sheetJpeg(page, borderless) {
   const { w, h } = sheetOf(page);
-  const dpi = Math.min(state.dpi, (MAX_PX / Math.max(w, h)) * 25.4);
+  const dpi = Math.min(borderless ? state.dpi : BORDERED_DPI, (MAX_PX / Math.max(w, h)) * 25.4);
   let c = renderPageCanvas(page, dpi);
   if (w > h) {
     const r = document.createElement('canvas');
@@ -262,7 +277,7 @@ async function sheetJpeg(page) {
   }
   for (const q of [0.95, 0.9, 0.82, 0.72]) {
     const blob = await new Promise((r) => c.toBlob(r, 'image/jpeg', q));
-    if (blob.size <= MAX_JPEG) { c.width = c.height = 0; return blob; }
+    if (blob.size <= MAX_JPEG) { c.width = c.height = 0; return withDpi(blob, dpi); }
   }
   c.width = c.height = 0;
   throw new Error('Arket ble for stort for printeren. Velg lavere DPI.');
@@ -298,7 +313,7 @@ async function directPrint(pages = pagesWithItems()) {
       const label = `Ark ${pl.page + 1}`;
       toast(`${label} (${i + 1} av ${plans.length}): klargjør …`, 0);
       await nextFrame();
-      const jpeg = await sheetJpeg(pl.page);
+      const jpeg = await sheetJpeg(pl.page, pl.borderless);
       toast(`${label} (${i + 1} av ${plans.length}): sender til printeren …`, 0);
       const q = new URLSearchParams({
         w: pl.w, h: pl.h, type: pl.type, source: pl.source, quality: pl.quality, color: pl.color,
