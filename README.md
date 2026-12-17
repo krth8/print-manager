@@ -14,7 +14,7 @@ Når du starter, velger du standard arkstørrelse. Panelet har fire faner:
   - størrelse og passepartout, som legger til ekstra per akse slik at 10×15 blir 10,5×15,5 cm
   - utsnitt med navigator: dra rammen i miniatyren for å panorere, og zoom med glidebryteren
   - rotering, flytting til et annet ark, duplisering og «Fyll arket»
-- **Utskrift:** oppløsning, skjærelinjer, skriv ut eller PDF av alle ark, eller én jobb per ark.
+- **Utskrift:** skjærelinjer, skriv ut eller PDF av alle ark, eller én jobb per ark.
 
 Slipper du bilder rett på arkene, havner de både i Media og på arkene, plassert automatisk.
 
@@ -30,7 +30,7 @@ På mobil ligger fanene i en skuff nederst:
 - Auto-arranger fyller arkene så tett som mulig og roterer bilder bare når det gir mer plass
 - Dra bilder fritt rundt med snapping, også over til et annet ark eller et nytt ark
 - Varsler om overlapp, bilder utenfor marg og lav oppløsning (DPI)
-- Skriv ut direkte eller last ned PDF i 150/300/600 DPI, med ulike arkstørrelser i samme PDF
+- Skriv ut direkte eller last ned PDF i 360 DPI, med ulike arkstørrelser i samme PDF
 - Angre og gjør om, pluss hurtigtaster
 
 Alt kjører lokalt i nettleseren, og bildene lastes ikke opp noe sted.
@@ -59,7 +59,7 @@ Under **Utskrift** får du da et printerkort med:
 - forhåndsinnstillinger som deles mellom alle enheter
 - en plan per ark som viser hvilken skuff og papirtype arket får, og varsler hvis papiret i skuffen ikke passer
 
-Med skuff **Automatisk** velger appen skuffen der arkets størrelse ligger. Med papirtype **Som i skuffen** brukes papirtypen printeren melder for den skuffen. Liggende ark roteres til stående før de sendes. Arkene sendes alltid i 360 DPI, som er printerens egen oppløsning. DPI-valget i appen gjelder bare PDF og nettleserens utskriftsdialog.
+Med skuff **Automatisk** velger appen skuffen der arkets størrelse ligger. Med papirtype **Som i skuffen** brukes papirtypen printeren melder for den skuffen. Liggende ark roteres til stående før de sendes. Arkene sendes i 360 DPI, som er printerens egen oppløsning.
 
 ```bash
 docker compose up -d   # se docker-compose.yml

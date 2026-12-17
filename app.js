@@ -27,7 +27,7 @@ const state = {
   allowRotate: true,
   defaultSize: { w: 100, h: 150 },
   matDefault: 5, // passepartout extra per axis (mm)
-  dpi: 300,
+  dpi: 360,      // fixed: the Epson's native resolution, for PDF, the print dialog and direct prints
   // placed photos, mm. w/h are the printed size including the passepartout extra `mat`.
   items: [],     // { id, src, x, y, w, h, page, rot, zoom, cx, cy, mat }
   selected: null,
@@ -51,7 +51,6 @@ function loadSettings() {
     Object.assign(state.sheet, s.sheet);
     if (typeof s.allowRotate === 'boolean') state.allowRotate = s.allowRotate;
     if (s.defaultSize) state.defaultSize = s.defaultSize;
-    if (s.dpi) state.dpi = s.dpi;
     if (Number.isFinite(s.matDefault)) state.matDefault = s.matDefault;
   } catch { /* ignore */ }
 }
@@ -59,7 +58,7 @@ function saveSettings() {
   try {
     localStorage.setItem('print-manager', JSON.stringify({
       sheet: state.sheet, allowRotate: state.allowRotate, defaultSize: state.defaultSize,
-      dpi: state.dpi, matDefault: state.matDefault,
+      matDefault: state.matDefault,
     }));
   } catch { /* ignore */ }
 }
@@ -612,7 +611,6 @@ function syncSheetInputs() {
   setValue('defW', fmt(state.defaultSize.w));
   setValue('defH', fmt(state.defaultSize.h));
   $('defaultSize').value = matchPreset(SIZES, state.defaultSize.w, state.defaultSize.h);
-  document.querySelectorAll('#dpiSeg button').forEach((b) => b.classList.toggle('active', +b.dataset.dpi === state.dpi));
 }
 
 // Zoom keeping the point under (ax, ay) in place.
@@ -1680,13 +1678,6 @@ function bindPanel() {
   $('selApplyAll').onclick = applySizeToAll;
   $('selDelete').onclick = deleteSel;
 
-  $('dpiSeg').onclick = (e) => {
-    const b = e.target.closest('[data-dpi]');
-    if (!b) return;
-    state.dpi = +b.dataset.dpi;
-    syncSheetInputs();
-    saveSettings();
-  };
   $('printBtn').onclick = () => doPrint();
   $('pdfBtn').onclick = () => doPdf();
   $('undoBtn').onclick = undo;

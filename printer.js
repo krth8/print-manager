@@ -24,10 +24,9 @@ const INK_LABEL = { black: 'BK', cyan: 'C', magenta: 'M', yellow: 'Y', 'light cy
 const JOB_DONE = new Set(['completed', 'canceled', 'aborted']);
 const MAX_JPEG = 16 * 1024 * 1024 - 64 * 1024; // the printer's limit, with a little room
 const MAX_PX = 15000;
-// Direct prints always go at the printer's native 360 DPI, with the DPI written into the file. With a
+// Direct prints go at the printer's native 360 DPI (state.dpi), with the DPI written into the file. With a
 // border the printer places the image at its own resolution, so the size is exact whether it reads the
-// file's DPI or assumes 360. The DPI choice in the app then only applies to PDF and the browser dialog.
-const PRINTER_DPI = 360;
+// file's DPI or assumes 360.
 
 const DEFAULT_PRESETS = [
   { name: 'Automatisk', type: 'auto', source: 'auto', quality: 5, color: 'color', borderless: false },
@@ -188,7 +187,6 @@ function renderPrinter() {
   card.hidden = !printer.present;
   $('systemPrintBtn').hidden = !printer.present;
   $('printTip').hidden = !!window.printerReady();
-  $('dpiHint').hidden = !window.printerReady();
   $('printBtn').title = window.printerReady() ? `Send rett til ${info.model}` : 'Åpner nettleserens utskriftsdialog';
   if (!printer.present) return;
 
@@ -285,7 +283,7 @@ function shrinkForBleed(c, w, h, bleed) {
 // Renders a sheet as a portrait JPEG (the printer feeds paper portrait) that fits the printer's limits.
 async function sheetJpeg(page, bleed = 0) {
   const { w, h } = sheetOf(page);
-  const dpi = Math.min(PRINTER_DPI, (MAX_PX / Math.max(w, h)) * 25.4);
+  const dpi = Math.min(state.dpi, (MAX_PX / Math.max(w, h)) * 25.4);
   let c = shrinkForBleed(renderPageCanvas(page, dpi), w, h, bleed);
   if (w > h) {
     const r = document.createElement('canvas');
@@ -303,7 +301,7 @@ async function sheetJpeg(page, bleed = 0) {
     if (blob.size <= MAX_JPEG) { c.width = c.height = 0; return withDpi(blob, dpi); }
   }
   c.width = c.height = 0;
-  throw new Error('Arket ble for stort for printeren. Velg lavere DPI.');
+  throw new Error('Arket ble for stort for printeren.');
 }
 
 async function waitForJob(id, label) {

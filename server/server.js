@@ -198,7 +198,7 @@ function readBody(req, limit) {
     let size = 0;
     req.on('data', (c) => {
       size += c.length;
-      if (size > limit) { reject(httpError(413, 'Arket er for stort for printeren (maks 16 MB). Velg lavere DPI.')); req.destroy(); return; }
+      if (size > limit) { reject(httpError(413, 'Arket er for stort for printeren (maks 16 MB).')); req.destroy(); return; }
       chunks.push(c);
     });
     req.on('end', () => resolve(Buffer.concat(chunks)));
