@@ -41,7 +41,8 @@ const printer = {
   present: false,   // the server answered /api/printer
   info: null,       // last /api/printer answer
   presets: DEFAULT_PRESETS,
-  settings: { ...DEFAULT_PRESETS[0], copies: 1 },
+  // bleed: mm per side the sheet is shrunk on borderless prints, since the printer stretches them past the paper edge.
+  settings: { ...DEFAULT_PRESETS[0], copies: 1, bleed: 3 },
   busy: false,
   timer: 0,
 };
@@ -157,8 +158,9 @@ function planFor(page) {
     if (combos.length && !combos.some((c) => c[4])) {
       borderless = false;
       notes.push({ warn: true, text: `Kantløst går ikke med ${TYPE_LABEL[type] || type} i ${sizeText(w, h)}. Skrives med kant.` });
-    } else if (margin > 0) {
-      notes.push({ warn: false, text: `Margen er ${fmt(margin)} mm. Sett den til 0 under Ark for å fylle helt ut.` });
+    } else {
+      if (set.bleed > 0) notes.push({ warn: false, text: `Krympes ${fmt(set.bleed)} mm per side, så printeren ikke kutter innholdet i kanten.` });
+      if (margin > 0) notes.push({ warn: false, text: `Margen er ${fmt(margin)} mm. Sett den til 0 under Ark for å fylle helt ut.` });
     }
   }
   const c = info.custom;
@@ -168,7 +170,7 @@ function planFor(page) {
       notes.push({ warn: true, error: true, text: `${sizeText(w, h)} er utenfor det printeren kan (${c.minW}×${c.minH} til ${c.maxW}×${c.maxH} mm).` });
     }
   }
-  return { page, w, h, source, type, borderless, quality: set.quality, color: set.color, notes };
+  return { page, w, h, source, type, borderless, bleed: borderless ? Math.max(0, +set.bleed || 0) : 0, quality: set.quality, color: set.color, notes };
 }
 
 /* ---------------- Rendering ---------------- */
@@ -229,6 +231,8 @@ function renderPrinter() {
   $('pColor').innerHTML = ['color', 'monochrome'].filter((c) => info.colorModes.includes(c)).map((c) =>
     `<button type="button" data-c="${c}" class="${s.color === c ? 'active' : ''}">${COLOR_LABEL[c]}</button>`).join('');
   $('pBorderless').checked = !!s.borderless;
+  $('pBleedRow').hidden = !s.borderless;
+  if (document.activeElement !== $('pBleed')) $('pBleed').value = s.bleed ?? 3;
   if (document.activeElement !== $('pCopies')) $('pCopies').value = s.copies || 1;
   renderPlan();
 }
@@ -261,11 +265,28 @@ async function withDpi(blob, dpi) {
   return new Blob([b], { type: 'image/jpeg' });
 }
 
+// Shrinks the sheet by `bleed` mm per side (uniformly, centred) on top of the full-size sheet, so the
+// strip the printer stretches past the paper edge holds the sheet's own edge instead of its content.
+function shrinkForBleed(c, w, h, bleed) {
+  const k = 1 - (2 * bleed) / Math.min(w, h);
+  if (!(bleed > 0) || k <= 0.5) return c;
+  const r = document.createElement('canvas');
+  r.width = c.width;
+  r.height = c.height;
+  const ctx = r.getContext('2d');
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(c, 0, 0);
+  const dw = c.width * k, dh = c.height * k;
+  ctx.drawImage(c, (c.width - dw) / 2, (c.height - dh) / 2, dw, dh);
+  c.width = c.height = 0;
+  return r;
+}
+
 // Renders a sheet as a portrait JPEG (the printer feeds paper portrait) that fits the printer's limits.
-async function sheetJpeg(page) {
+async function sheetJpeg(page, bleed = 0) {
   const { w, h } = sheetOf(page);
   const dpi = Math.min(PRINTER_DPI, (MAX_PX / Math.max(w, h)) * 25.4);
-  let c = renderPageCanvas(page, dpi);
+  let c = shrinkForBleed(renderPageCanvas(page, dpi), w, h, bleed);
   if (w > h) {
     const r = document.createElement('canvas');
     r.width = c.height;
@@ -315,7 +336,7 @@ async function directPrint(pages = pagesWithItems()) {
       const label = `Ark ${pl.page + 1}`;
       toast(`${label} (${i + 1} av ${plans.length}): klargjør …`, 0);
       await nextFrame();
-      const jpeg = await sheetJpeg(pl.page);
+      const jpeg = await sheetJpeg(pl.page, pl.bleed);
       toast(`${label} (${i + 1} av ${plans.length}): sender til printeren …`, 0);
       const q = new URLSearchParams({
         w: pl.w, h: pl.h, type: pl.type, source: pl.source, quality: pl.quality, color: pl.color,
@@ -349,6 +370,7 @@ function bindPrinter() {
   $('pQuality').onclick = (e) => { const b = e.target.closest('[data-q]'); if (b) changeSetting({ quality: +b.dataset.q }); };
   $('pColor').onclick = (e) => { const b = e.target.closest('[data-c]'); if (b) changeSetting({ color: b.dataset.c }); };
   $('pBorderless').onchange = (e) => changeSetting({ borderless: e.target.checked });
+  $('pBleed').onchange = (e) => changeSetting({ bleed: clamp(Math.round((+e.target.value || 0) * 2) / 2, 0, 10) });
   $('pCopies').onchange = (e) => changeSetting({ copies: clamp(Math.round(+e.target.value || 1), 1, printer.info?.maxCopies || 99) });
   $('pPreset').onchange = (e) => {
     const p = printer.presets[+e.target.value];
